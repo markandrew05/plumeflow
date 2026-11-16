@@ -131,6 +131,9 @@ class AnalysisConfig:
     arrow_step: int = 20
     arrow_scale: float = 6.0
     overlay: str = "full"               # "full" (all numbers) or "simple" (plain labels)
+    # the camera looks DOWN on a vent on flat ground (e.g. a crater lake seen
+    # from the rim): enables the "coming towards the camera" check
+    looking_down: bool = False
 
     # ------------------------------------------------------------------ io --
     def to_dict(self) -> dict:

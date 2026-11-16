@@ -93,6 +93,7 @@ function applyOptions() {
   $("end").max = $("start").max = Math.floor(v.info.duration_s);
   setStep(c ? c.frame_step : v.info.frames > 1200 ? 4 : v.info.frames > 600 ? 2 : 1);
   $("overlay-full").checked = false;
+  $("looking-down").checked = !!(c && c.looking_down);
 }
 $("reset").onclick = applyOptions;
 
@@ -207,6 +208,7 @@ $("run").onclick = async () => {
     end: endS !== null ? Math.round(endS * fps) : null,
     step: Number($("step").value) || 1,
     overlay: $("overlay-full").checked ? "full" : "simple",
+    looking_down: $("looking-down").checked,
   };
   clearResults();
   setBusy(true, "Starting …");
@@ -294,6 +296,10 @@ function buildTiles(s) {
       ? tile("Moving", `${arrowSvg(s.mean_direction_deg)}${DIRS[dirIndex(s.mean_direction_deg)]}`, steadiness(s.direction_jitter_deg))
       : tile("Moving", "—"));
   }
+  const ap = s.approach || {};
+  if (ap.detected) {
+    out.push(tile("Coming towards the camera", "Yes", `from ${esc(ap.from_label)}, ${num(ap.percent_of_plume_time)}% of the time`, "", "closer"));
+  }
   if (cal && has(s.median_speed_m_s)) out.push(tile("Drift speed", num(s.median_speed_m_s), `${num(s.median_speed_m_s * 3.6)} km/h`, "m/s"));
   else if (has(screenSpeed(s))) out.push(tile("Speed on screen", num(screenSpeed(s)), "pixels per second", "px/s"));
   if (cal && has(s.max_plume_top_m_above_vent)) {
@@ -326,6 +332,14 @@ function buildStory(s) {
   } else if (has(s.mean_direction_deg)) {
     parts.push(`The ash moved <b>${DIR_LONG[dirIndex(s.mean_direction_deg)]}</b> in the picture.`);
   }
+  const ap = s.approach || {};
+  if (ap.detected) {
+    parts.push(`From <b>${esc(ap.from_label)}</b> the ash was <b>coming towards the camera</b>: its lower edge kept moving down the picture, `
+      + "and from a camera looking down, lower in the picture means closer. "
+      + "Movement towards the camera hardly shows as a direction, so the arrows alone miss it.");
+  } else if (ap.checked) {
+    parts.push("The ash did not come noticeably closer to the camera.");
+  }
   if (cal && has(s.median_top_rise_m_s)) parts.push(`Its top climbed about <b>${num(s.median_top_rise_m_s)} m every second</b>.`);
   if (cal && s.plume_top_left_frame) parts.push(`The top went out of view${s.plume_top_left_frame_clock ? " at " + s.plume_top_left_frame_clock : ""}, so the real cloud was taller.`);
   if (!cal) parts.push("This video has no distance information, so speed is in screen pixels, not metres.");
@@ -348,6 +362,7 @@ function showResults(job) {
   const s = job.summary, f = job.files;
   $("tiles").innerHTML = buildTiles(s);
   $("story").innerHTML = buildStory(s);
+  $("legend-closer").hidden = !(s.approach && s.approach.detected);
   $("results").hidden = false;
   $("dl-csv").href = f.csv + "?download";
   $("v-desc").hidden = true;

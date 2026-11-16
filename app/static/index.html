@@ -68,6 +68,7 @@
               <li><i class="sw green"></i>Box following the ash</li>
               <li><i class="sw red"></i>Direction it moves</li>
               <li><i class="sw pink"></i>What the tool sees as ash</li>
+              <li id="legend-closer" hidden><i class="sw yellow"></i>Ash coming towards the camera</li>
             </ul>
           </div>
         </div>
@@ -118,6 +119,9 @@
                   <option value="8">Every 8th frame (fastest)</option>
                 </select>
               </label>
+              <label class="check"><input id="looking-down" type="checkbox"> The camera looks down on the crater
+                <span class="hint">Turn on when the camera is higher than the crater (like Taal, seen from the rim).
+                  Then it can tell when ash comes towards the camera.</span></label>
               <label class="check"><input id="overlay-full" type="checkbox"> Show technical numbers on the result video</label>
               <button id="reset" class="ghost">Reset options</button>
             </div>

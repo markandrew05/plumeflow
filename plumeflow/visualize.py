@@ -56,6 +56,27 @@ def _draw_direction_arrows(img, box, stats, colour=(40, 40, 230), outline=(255, 
     return True
 
 
+def _draw_front(img, front, colour=(0, 215, 255)):
+    """Ash front line with small arrows pointing down the picture (towards
+    the camera) while the ash is coming closer; returns True if drawn."""
+    if not front:
+        return False
+    y, region, approaching = front
+    if not approaching or y is None or np.isnan(y):
+        return False
+    y = int(y)
+    xs = np.nonzero(region[min(y, region.shape[0] - 1)])[0] if region is not None else []
+    x0, x1 = (int(xs.min()), int(xs.max())) if len(xs) else (0, img.shape[1] - 1)
+    cv2.line(img, (x0, y), (x1, y), (0, 0, 0), 4, cv2.LINE_AA)
+    cv2.line(img, (x0, y), (x1, y), colour, 2, cv2.LINE_AA)
+    n = max(2, (x1 - x0) // 120)
+    for k in range(n):
+        x = int(x0 + (k + 0.5) * (x1 - x0) / n)
+        cv2.arrowedLine(img, (x, y - 6), (x, y + 18), (0, 0, 0), 5, cv2.LINE_AA, tipLength=0.45)
+        cv2.arrowedLine(img, (x, y - 6), (x, y + 18), colour, 2, cv2.LINE_AA, tipLength=0.45)
+    return True
+
+
 def _label(img, text, org, scale=0.5, fg=(255, 255, 255), bg=(0, 0, 0)):
     """Text on a solid rounded-ish background; org = top-left corner."""
     (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
@@ -65,7 +86,7 @@ def _label(img, text, org, scale=0.5, fg=(255, 255, 255), bg=(0, 0, 0)):
     return tw + 12, th + base + 8
 
 
-def _annotate_simple(frame, box, stats, row, ash_mask=None):
+def _annotate_simple(frame, box, stats, row, ash_mask=None, front=None):
     """Plain overlay for non-specialists: outline, box, one arrow, short labels."""
     img = frame.copy()
     H, W = img.shape[:2]
@@ -79,6 +100,7 @@ def _annotate_simple(frame, box, stats, row, ash_mask=None):
     cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
     if present:
         _draw_direction_arrows(img, box, stats)
+    closer = present and _draw_front(img, front)
     # labels: time, state, speed / height
     t = row.get("clock") or f"{int(row['time_s'] // 60)}:{int(row['time_s'] % 60):02d}"
     lines = [t]
@@ -93,6 +115,8 @@ def _annotate_simple(frame, box, stats, row, ash_mask=None):
             lines.append(("Top above " if row.get("plume_top_clipped") else "Top ") + f"{hm:,.0f} m")
         if len(stats.get("_modes") or []) >= 2:
             lines.append(f"Moving {len(stats['_modes'])} ways")
+        if closer:
+            lines.append("Coming towards the camera")
         if len(lines) == 1:
             lines.append("Ash cloud")
     px = 8 if (x + w / 2) > W / 2 else W - 8 - max(cv2.getTextSize(s, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0][0] + 12 for s in lines)
@@ -107,9 +131,10 @@ def _annotate_simple(frame, box, stats, row, ash_mask=None):
 def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict, row: dict,
              ash_mask: Optional[np.ndarray] = None, ignore_regions=(), reference_roi=None,
              arrow_step: int = 20, arrow_scale: float = 6.0, motion_threshold: float = 0.3,
-             draw_ash: bool = True, simple: bool = False) -> np.ndarray:
+             draw_ash: bool = True, simple: bool = False, front=None) -> np.ndarray:
+    """`front` = (front_y, region, approaching) from the approach check, or None."""
     if simple:
-        return _annotate_simple(frame, box, stats, row, ash_mask if draw_ash else None)
+        return _annotate_simple(frame, box, stats, row, ash_mask if draw_ash else None, front)
     img = frame.copy()
     present = bool(row.get("plume_present", True))
     x, y, w, h = box
@@ -142,6 +167,7 @@ def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict
         top = row.get("plume_top_y")
         if top is not None and not np.isnan(top):
             cv2.line(img, (x, int(top)), (x + w, int(top)), (255, 255, 0), 1, cv2.LINE_AA)
+        _draw_front(img, front)
 
     # text panel
     t = row.get("clock") or f"t = {row['time_s']:6.2f} s"
@@ -156,7 +182,9 @@ def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict
                   *([("directions: " + ", ".join(f"{m['deg']:.0f} deg {100 * m['share']:.0f}%"
                                                 for m in stats["_modes"]))]
                     if len(stats.get("_modes") or []) >= 2 else []),
-                  f"ash in box = {100 * row.get('ash_fraction', 1):.0f}%"]
+                  f"ash in box = {100 * row.get('ash_fraction', 1):.0f}%",
+                  *([f"front {row['front_advance_px']:+.0f} px down" + (" -> COMING CLOSER" if row.get("approaching") else "")]
+                    if not np.isnan(row.get("front_advance_px", np.nan)) else [])]
         if not np.isnan(row.get("speed_m_s", np.nan)):
             lines.append(f"speed approx. {row['speed_m_s']:.1f} m/s (calibrated)")
         if not np.isnan(row.get("plume_top_height_m", np.nan)):

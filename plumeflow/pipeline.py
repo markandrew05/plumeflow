@@ -20,6 +20,7 @@ from .flow import (HIST_BINS, MAX_MODES, NAN_STATS, circular_mean_deg, histogram
 from .tracking import PlumeTracker
 from .video import (VideoInfo, clamp_rect, get_frame, iter_frames, preview_with_grid,
                     read_video_info, rect_mask)
+from .approach import ApproachWatcher, ash_front, summarise_approach
 from .directions import DirectionTracker
 from .visualize import annotate, make_plots
 
@@ -116,6 +117,7 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
     rows = []
     run_hist = np.zeros(HIST_BINS)
     dtrack = DirectionTracker.for_step(cfg.frame_step)
+    watcher = ApproachWatcher(H) if cfg.looking_down else None
     top_was_clipped = False
     t0 = time.perf_counter()
 
@@ -196,6 +198,11 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
         elif not present:
             top_was_clipped = False
 
+        front_y, front_reg = np.nan, None
+        if cfg.looking_down and present and ash is not None:
+            front_y, front_reg = ash_front(prev_gray, gray, ash, box, ignore, cfg.motion_threshold)
+        front_adv, approaching = watcher.update(front_y, present) if watcher else (np.nan, False)
+
         clock = cal.clock(idx)
         row = {
             "frame": idx, "time_s": round(idx / info.fps, 4),
@@ -204,7 +211,8 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
             "plume_present": bool(present), "ash_fraction": round(ash_fraction, 4),
             "box_x": bx, "box_y": by, "box_w": bw, "box_h": bh,
             "tracked": bool(state.tracked) if state is not None else False,
-            "plume_top_y": top_y, "plume_top_clipped": top_clipped,
+            "plume_top_y": top_y, "plume_top_clipped": top_clipped, "front_y": front_y,
+            "front_advance_px": front_adv, "approaching": bool(approaching),
             **{k: v for k, v in stats.items() if not k.startswith("_")},
             "camera_dx_px": cam_dx, "camera_dy_px": cam_dy,
         }
@@ -226,7 +234,8 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
             outline = tracker.region if (tracker is not None and tracker.region is not None and present) else ash
             writer.write(annotate(frame, box, flow_box, stats, row, outline, ignore_regions, ref_roi,
                                   cfg.arrow_step, cfg.arrow_scale, cfg.motion_threshold,
-                                  cfg.draw_ash_outline, simple=cfg.overlay == "simple"))
+                                  cfg.draw_ash_outline, simple=cfg.overlay == "simple",
+                                  front=(front_y, front_reg, approaching) if watcher else None))
         prev_gray = gray
         if progress:
             progress(k + 1, n_total)
@@ -246,6 +255,8 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
     result = AnalysisResult(info=info, config=cfg, table=df, summary={}, processing_time_s=elapsed)
     result.summary = summarise(result, cal)
     result.summary.update(summarise_directions(result.table, run_hist))
+    result.summary["approach"] = (summarise_approach(df, H, _label_time) if watcher
+                                  else {"checked": False, "detected": False})
     result.summary["presence_thresholds"] = {"on": round(on_f, 4), "off": round(min(off_f, on_f), 4),
                                              "baseline": None if baseline is None else round(baseline, 4)}
     result.outputs["csv"] = csv_path

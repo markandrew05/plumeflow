@@ -159,6 +159,8 @@ def build_config(base: dict, opts: dict) -> AnalysisConfig:
         cfg.detection.method = opts["detector"]
     cfg.tracking.enabled = bool(opts.get("tracking", True))
     cfg.overlay = "full" if opts.get("overlay") == "full" else "simple"
+    if "looking_down" in opts:
+        cfg.looking_down = bool(opts["looking_down"])
     if "seconds_per_frame" in opts:  # otherwise keep the preset's timelapse setting
         spf = opts["seconds_per_frame"]
         cfg.calibration.seconds_per_frame = float(spf) if spf not in (None, "", 0) else None

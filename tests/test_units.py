@@ -250,3 +250,52 @@ def test_tracker_holds_arrows_on_a_repeated_frame():
     assert len(still) == 1 and still[0]["deg"] == pytest.approx(before[0]["deg"])
     tr.reset()
     assert tr.update(np.zeros((60, 60, 2), np.float32), np.zeros((60, 60), bool)) == []
+
+
+# ------------------------------------------------- coming towards camera --
+import cv2  # noqa: E402
+from plumeflow.approach import ApproachWatcher, ash_front  # noqa: E402
+
+
+def _surge_frames(front_rows, seed=0):
+    """Grey textured blob from the vent box down to `front_row`, on flat ground."""
+    rng = np.random.default_rng(seed)
+    tex = cv2.GaussianBlur(rng.integers(0, 255, (240, 320)).astype(np.uint8), (0, 0), 2)
+    out = []
+    for k, fr in enumerate(front_rows):
+        g = np.full((240, 320), 90, np.uint8)
+        ash = np.zeros((240, 320), np.uint8)
+        ash[60:fr, 100:220] = 1
+        shifted = np.roll(tex, k * 2, axis=1)       # texture moves -> flow
+        g[ash > 0] = shifted[ash > 0]
+        out.append((g, ash))
+    return out
+
+
+def test_ash_front_finds_the_lower_edge_of_the_plume_blob():
+    (a, _), (b, ash) = _surge_frames([150, 150])
+    y, region = ash_front(a, b, ash, (130, 60, 60, 40))
+    assert y == pytest.approx(150, abs=4)
+    assert region[100, 150] and not region[200, 150]
+    # nothing connected to the box -> no front
+    y, region = ash_front(a, b, ash, (0, 200, 30, 30))
+    assert math.isnan(y) and region is None
+
+
+def test_watcher_flags_a_front_that_keeps_moving_down():
+    w = ApproachWatcher(frame_height=400)            # threshold 12 px
+    res = [w.update(200 + 2 * k, True) for k in range(30)]
+    flags = [a for _, a in res]
+    assert not any(flags[:8]) and all(flags[20:])
+    assert res[-1][0] > 30
+
+
+def test_watcher_ignores_a_steady_or_jittery_front_and_resets_without_plume():
+    rng = np.random.default_rng(1)
+    w = ApproachWatcher(frame_height=400)
+    assert not any(w.update(200 + rng.normal(0, 4), True)[1] for _ in range(60))
+    for k in range(30):
+        w.update(200 + 2 * k, True)
+    assert w.approaching
+    assert w.update(np.nan, False) == (pytest.approx(np.nan, nan_ok=True), False)
+    assert not w.approaching

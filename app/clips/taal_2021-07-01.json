@@ -86,5 +86,6 @@
   "write_video": true,
   "draw_ash_outline": true,
   "arrow_step": 20,
-  "arrow_scale": 6.0
+  "arrow_scale": 6.0,
+  "looking_down": true
 }
