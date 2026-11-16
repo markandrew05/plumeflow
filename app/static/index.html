@@ -14,7 +14,6 @@
 </header>
 
 <div class="layout">
-  <!-- videos -->
   <aside class="side">
     <div class="side-title">Videos</div>
     <ul id="samples" class="samples"></ul>
@@ -27,7 +26,6 @@
   </aside>
 
   <main class="main">
-    <!-- nothing picked yet -->
     <section id="empty" class="welcome">
       <h1>See where the ash goes</h1>
       <p>Pick a volcano video on the left. plumeflow watches the ash cloud and tells you which way it moves,
@@ -39,48 +37,47 @@
       </ol>
     </section>
 
-    <!-- workspace -->
     <section id="setup" hidden>
       <div class="title-row">
-        <div>
-          <h1 id="v-name"></h1>
-          <p id="v-desc" class="muted"></p>
-        </div>
-        <div id="v-chips" class="chips"></div>
+        <h1 id="v-name"></h1>
+        <p id="v-meta" class="meta"></p>
+        <p id="v-desc" class="muted"></p>
       </div>
 
       <div class="work">
-        <!-- left: picture / result video -->
         <div class="media card">
-          <div class="tabs">
-            <button id="tab-setup" class="tab active">Set up</button>
-            <button id="tab-result" class="tab" disabled>Result video</button>
+          <div class="tabs" id="tabs" hidden>
+            <button id="tab-setup" class="tab">Box</button>
+            <button id="tab-result" class="tab active">Result video</button>
           </div>
 
           <div id="pane-setup">
             <div class="stage" id="stage">
               <img id="frame" alt="Video frame">
               <div id="box" class="box" hidden><span>ash starts here</span></div>
+              <div id="busy" class="busy" hidden>
+                <div class="spinner"></div>
+                <div id="busy-text">Analysing …</div>
+              </div>
             </div>
           </div>
 
           <div id="pane-result" hidden>
             <video id="out-video" controls muted playsinline loop></video>
             <ul class="legend small">
-              <li><i class="sw green"></i>Box following the ash cloud</li>
+              <li><i class="sw green"></i>Box following the ash</li>
               <li><i class="sw red"></i>Direction it moves</li>
               <li><i class="sw pink"></i>What the tool sees as ash</li>
             </ul>
           </div>
         </div>
 
-        <!-- right: steps and results -->
         <div class="panel">
           <div class="card step">
             <div class="step-head"><span class="num">1</span>Check the box</div>
-            <p class="small muted">The orange box should sit where the ash cloud comes out of the crater.
-              It's already in place. To change it, drag across the picture.</p>
-            <button id="reset-box" class="link small">Put the box back</button>
+            <p class="small muted">It should cover the spot where the ash leaves the crater.
+              To move it, drag across the picture.</p>
+            <button id="reset-box" class="link small" hidden>Put the box back</button>
           </div>
 
           <div class="card step">
@@ -94,36 +91,35 @@
             <div class="step-head">What happened</div>
             <div class="tiles" id="tiles"></div>
             <p id="story" class="story"></p>
-            <div class="downloads small">
-              <a id="dl-csv" download>Download numbers (CSV)</a>
-              <a id="dl-summary" download>Summary (JSON)</a>
-            </div>
+            <a id="dl-csv" class="download small" download>Download the numbers (spreadsheet)</a>
           </div>
 
-          <details class="card advanced">
-            <summary>Advanced settings</summary>
-            <p class="small muted">Optional. The sample videos are already set up.</p>
+          <details class="card advanced" id="advanced">
+            <summary>More options</summary>
             <div class="settings">
-              <label>How to spot the ash
+              <label>Spotting the ash
                 <select id="detector">
-                  <option value="heuristic">Automatic (dark ash against sky)</option>
-                  <option value="colour">Learned colours (set up for this video)</option>
-                  <option value="none">Don't look for ash, just measure motion</option>
+                  <option value="heuristic">Automatic</option>
+                  <option value="colour">Colours learned for this video</option>
+                  <option value="none">Off (measure all movement in the box)</option>
                 </select>
               </label>
               <label class="check"><input id="tracking" type="checkbox"> Let the box follow the cloud</label>
-              <label class="check"><input id="overlay-full" type="checkbox"> Show technical numbers on the result video</label>
               <div class="two">
-                <label>Start at frame <input id="start" type="number" min="0"></label>
-                <label>Stop at frame <input id="end" type="number" min="0" placeholder="end"></label>
+                <label>Start at (seconds) <input id="start" type="number" min="0" step="0.5"></label>
+                <label>Stop at (seconds) <input id="end" type="number" min="0" step="0.5" placeholder="end"></label>
               </div>
-              <label>Use every Nth frame <span class="muted">(higher is faster)</span>
-                <input id="step" type="number" min="1"></label>
-              <label>Timelapse: real seconds between frames
-                <input id="spf" type="number" step="any" min="0" placeholder="not a timelapse"></label>
-              <label>Box in pixels (x y width height)
-                <input id="roi" class="mono" type="text" spellcheck="false"></label>
-              <button id="reset" class="ghost">Restore all settings</button>
+              <label>Detail
+                <select id="step">
+                  <option value="1">Every frame (slowest)</option>
+                  <option value="2">Every 2nd frame</option>
+                  <option value="3">Every 3rd frame</option>
+                  <option value="4">Every 4th frame</option>
+                  <option value="8">Every 8th frame (fastest)</option>
+                </select>
+              </label>
+              <label class="check"><input id="overlay-full" type="checkbox"> Show technical numbers on the result video</label>
+              <button id="reset" class="ghost">Reset options</button>
             </div>
           </details>
         </div>
@@ -132,20 +128,15 @@
       <section id="graphs" class="graphs" hidden>
         <div class="section-head">
           <div class="section-title">Over time</div>
-          <div class="small muted">Point at a chart to read it. Click to jump the result video to that moment.</div>
+          <div class="small muted">Point at a chart to read it. Click to jump the video to that moment.</div>
         </div>
         <div id="charts" class="charts"></div>
-        <details class="more-graphs">
-          <summary>Detailed graphs</summary>
-          <div id="plots" class="plots"></div>
-        </details>
         <p class="small muted note" id="note"></p>
       </section>
     </section>
   </main>
 </div>
 
-<div id="lightbox" class="lightbox" hidden><img alt=""></div>
 <script src="app.js"></script>
 </body>
 </html>

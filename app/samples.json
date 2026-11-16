@@ -2,7 +2,7 @@
   {
     "id": "mayon-2026-10-30",
     "name": "Mayon, 30 Oct 2026",
-    "description": "A grey ash cloud rises and drifts left. This video is set up to give real heights in metres and real clock times.",
+    "description": "A grey ash cloud rises and drifts left.",
     "video": "app/clips/mayon_2026-10-30_cut.mp4",
     "config": "app/clips/mayon_2026-10-30_cut.json",
     "thumb_frame": 340,
