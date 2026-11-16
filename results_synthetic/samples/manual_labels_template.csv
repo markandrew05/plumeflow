@@ -1,0 +1,9 @@
+frame,time_s,image,manual_direction
+1,0.04,sample_frame00001.png,
+51,2.04,sample_frame00051.png,
+101,4.04,sample_frame00101.png,
+151,6.04,sample_frame00151.png,
+201,8.04,sample_frame00201.png,
+251,10.04,sample_frame00251.png,
+301,12.04,sample_frame00301.png,
+351,14.04,sample_frame00351.png,

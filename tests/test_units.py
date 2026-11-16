@@ -1,0 +1,144 @@
+"""Fast unit tests for the building blocks."""
+import math
+
+import numpy as np
+import pytest
+
+from plumeflow import (AnalysisConfig, Calibration, Calibrator, DetectionConfig, PlumeTracker,
+                       PresenceGate, TrackingConfig, angular_error, circular_mean_deg,
+                       direction_jitter, image_angle_deg)
+from plumeflow.config import FarnebackParams
+from plumeflow.detection import ColourModelAshDetector, HeuristicAshDetector
+from plumeflow.evaluation import parse_label
+from plumeflow.flow import farneback, summarise_flow
+
+
+# ----------------------------------------------------------------- config --
+def test_config_roundtrip(tmp_path):
+    cfg = AnalysisConfig(roi=(1, 2, 30, 40), ignore_regions=[(0, 0, 5, 5)],
+                         detection=DetectionConfig(method="colour", ash_sample_frame=3,
+                                                   ash_sample_rect=(1, 1, 4, 4),
+                                                   extra_ash_samples=[(5, 1, 1, 2, 2)]),
+                         calibration=Calibration(seconds_per_frame=0.5))
+    p = tmp_path / "c.json"
+    cfg.save(str(p))
+    back = AnalysisConfig.load(str(p))
+    assert back == cfg
+    assert isinstance(back.roi, tuple) and isinstance(back.ignore_regions[0], tuple)
+
+
+@pytest.mark.parametrize("kw", [dict(frame_step=0), dict(start_frame=10, end_frame=5),
+                                dict(detection=DetectionConfig(method="colour")),
+                                dict(detection=DetectionConfig(method="magic"))])
+def test_config_validation_rejects_bad_values(kw):
+    with pytest.raises(ValueError):
+        AnalysisConfig(**kw).validate()
+
+
+# ------------------------------------------------------------------ angles --
+@pytest.mark.parametrize("dx,dy,deg", [(1, 0, 0), (0, -1, 90), (-1, 0, 180), (0, 1, 270),
+                                       (1, -1, 45)])
+def test_image_angle_convention(dx, dy, deg):
+    assert image_angle_deg(dx, dy) == pytest.approx(deg)
+
+
+def test_circular_helpers_handle_wraparound_and_nan():
+    assert circular_mean_deg([350, 10]) == pytest.approx(0, abs=1e-6) or \
+        circular_mean_deg([350, 10]) == pytest.approx(360, abs=1e-6)
+    assert math.isnan(circular_mean_deg([np.nan]))
+    assert direction_jitter([350, 10, np.nan, 30]) == pytest.approx(20)
+    assert angular_error(359, 1) == pytest.approx(2)
+    assert parse_label("up-left") == 135 and parse_label("") is None and parse_label("400") == 40
+
+
+# -------------------------------------------------------------------- flow --
+def test_farneback_recovers_known_translation():
+    rng = np.random.default_rng(0)
+    import cv2
+    img = cv2.GaussianBlur((rng.random((200, 260)) * 255).astype(np.uint8), (0, 0), 2)
+    M = np.float32([[1, 0, 1.5], [0, 1, -2.0]])
+    moved = cv2.warpAffine(img, M, (260, 200), borderMode=cv2.BORDER_REFLECT)
+    flow = farneback(img, moved, FarnebackParams())
+    s = summarise_flow(flow[30:-30, 30:-30], 0.3)
+    assert s["dx_px"] == pytest.approx(1.5, abs=0.15)
+    assert s["vertical_up_px"] == pytest.approx(2.0, abs=0.15)
+    assert s["direction_deg"] == pytest.approx(image_angle_deg(1.5, -2.0), abs=3)
+
+
+def test_summarise_prefers_ash_pixels_and_respects_valid_mask():
+    flow = np.zeros((50, 50, 2), np.float32)
+    flow[:25, :, 0] = -1.0            # top half: "plume" moving left
+    flow[25:, :, 0] = 2.0             # bottom half: "cloud" moving right
+    ash = np.zeros((50, 50), np.uint8); ash[:25] = 255
+    s = summarise_flow(flow, 0.3, ash=ash)
+    assert s["pixel_source"] == "ash" and s["dx_px"] == pytest.approx(-1.0)
+    valid = np.zeros((50, 50), bool)  # nothing valid -> NaN stats
+    assert math.isnan(summarise_flow(flow, 0.3, valid=valid)["dx_px"])
+
+
+# --------------------------------------------------------------- presence --
+def test_presence_gate_hysteresis():
+    g = PresenceGate(on_fraction=0.1, off_fraction=0.05, min_on=3, min_off=2)
+    seq = [0.2, 0.2, 0.0, 0.2, 0.2, 0.2, 0.07, 0.01, 0.2, 0.01, 0.01]
+    states = [g.update(v) for v in seq]
+    assert states == [False, False, False, False, False, True, True, True, True, True, False]
+
+
+# -------------------------------------------------------------- detectors --
+def _scene():
+    img = np.zeros((100, 160, 3), np.uint8)
+    img[:] = (200, 160, 110)                      # blue sky (BGR)
+    img[20:60, 100:150] = (245, 245, 245)         # white cloud
+    img[40:80, 30:70] = (120, 120, 125)           # grey ash
+    return img
+
+
+def test_heuristic_detector_finds_ash_not_sky_or_cloud():
+    m = HeuristicAshDetector(min_component_px=10).mask(_scene())
+    assert m[45:75, 35:65].mean() > 200
+    assert m[0:15].mean() == 0 and m[25:55, 105:145].mean() == 0
+
+
+def test_colour_model_detector():
+    img = _scene()
+    bg = img.copy(); bg[40:80, 30:70] = (200, 160, 110)
+    det = ColourModelAshDetector(bins=16, threshold=0.6, min_component_px=10).fit(
+        [(img, (35, 45, 30, 30))], [bg])
+    m = det.mask(img)
+    assert m[45:75, 35:65].mean() > 200 and m[25:55, 105:145].mean() == 0
+
+
+# ---------------------------------------------------------------- tracker --
+def test_tracker_follows_rising_blob_and_ignores_static_cloud():
+    H, W = 200, 200
+    tr = PlumeTracker((80, 140, 40, 40), (H, W), TrackingConfig(growth_px=4, padding=0.0))
+    cloud = np.zeros((H, W), np.uint8); cloud[60:120, 130:190] = 255  # static, touches later
+    for k in range(40):
+        ash = cloud.copy()
+        top = 160 - 3 * k
+        ash[max(0, top):170, 90:110] = 255       # column growing upward from the vent
+        flow = np.zeros((H, W, 2), np.float32)
+        flow[max(0, top):170, 90:110, 1] = -3.0  # column moves up, cloud is static
+        if k > 15:
+            ash[top:top + 10, 110:135] = 255     # a bridge that touches the cloud
+            flow[top:top + 10, 110:135, 1] = -3.0
+        st = tr.update(ash, flow)
+    assert st.tracked
+    assert st.top_y == pytest.approx(160 - 3 * 39, abs=4)
+    x, y, w, h = tr.rect()
+    assert x + w < 150, "tracker absorbed the static cloud"
+
+
+# ------------------------------------------------------------ calibration --
+def test_calibration_reference_point_and_scale():
+    cal = Calibrator(Calibration(seconds_per_frame=0.5, distance_m=12000, horizon_y=242,
+                                 ref_y=150, ref_height_m=2313, vent_height_m=2313,
+                                 clock_ref_frame=10, clock_ref_time="2026-10-30 11:00:00"),
+                     fps=30, frame_step=2)
+    assert cal.height_above_camera(150) == pytest.approx(2313, rel=1e-6)
+    assert cal.height_above_vent(150) == pytest.approx(0, abs=1e-6)
+    assert cal.height_above_camera(242) == pytest.approx(0, abs=1e-6)
+    assert cal.metres_per_pixel == pytest.approx(24.8, abs=0.3)
+    assert cal.seconds_per_step == 1.0
+    assert cal.speed_m_s(1.0) == pytest.approx(cal.metres_per_pixel)
+    assert str(cal.clock(14)) == "2026-10-30 11:00:02"

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plumeflow"
+version = "1.0.0"
+description = "Optical-flow analysis of volcanic plume video: detection, tracking, motion and plume-top height"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["opencv-python-headless>=4.5", "numpy>=1.21", "pandas>=1.3", "matplotlib>=3.4"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+plumeflow = "plumeflow.cli:main"
+
+[tool.setuptools]
+packages = ["plumeflow"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

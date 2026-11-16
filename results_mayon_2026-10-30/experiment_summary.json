@@ -1,0 +1,59 @@
+{
+  "video": "mayon_eruption_2026-10-30_inquirer.mp4",
+  "fps": 29.97,
+  "resolution_original": [
+    640,
+    360
+  ],
+  "resolution_processed": [
+    640,
+    360
+  ],
+  "frames_analysed": [
+    60,
+    658
+  ],
+  "frame_step": 2,
+  "seconds_per_step": 1.352,
+  "time_base": "real (calibrated)",
+  "initial_roi_xywh": [
+    260,
+    60,
+    110,
+    90
+  ],
+  "detector": "colour",
+  "tracking": true,
+  "steps_total": 299,
+  "steps_plume_present": 269,
+  "plume_present_percent": 90.0,
+  "first_plume_frame": 122,
+  "first_plume_time_s": 4.0707,
+  "first_plume_clock": "11:54:38",
+  "median_dx_px_per_step": -0.514,
+  "median_up_px_per_step": 0.098,
+  "median_magnitude_px_per_step": 0.556,
+  "mean_direction_deg": 170.1,
+  "direction_jitter_deg": 6.61,
+  "mean_ash_fraction_when_present": 0.202,
+  "median_top_rise_px_per_s": 0.53,
+  "processing_time_s": 4.71,
+  "processing_steps_per_s": 63.4,
+  "metres_per_pixel": 24.84,
+  "median_speed_m_s": 10.22,
+  "median_dx_m_s": -9.45,
+  "median_up_m_s": 1.798,
+  "max_plume_top_m_above_vent": 4256.0,
+  "plume_top_left_frame": true,
+  "plume_top_left_frame_clock": "11:57:21",
+  "median_top_rise_m_s": 15.853,
+  "presence_thresholds": {
+    "on": 0.0611,
+    "off": 0.0374,
+    "baseline": 0.0274
+  },
+  "top_passed_3000m_clock": "11:56:08",
+  "cloud_only_direction_deg": 167.9,
+  "phivolcs_reference": "plume ~3,000 m above crater, drifting WSW; onset ~11:53 PHT",
+  "camera_geometry": "Lignon Hill, 12 km SSE of summit; screen-left = WSW"
+}

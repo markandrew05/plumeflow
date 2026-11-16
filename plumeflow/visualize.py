@@ -1,0 +1,193 @@
+"""Annotated frames and result graphs."""
+from __future__ import annotations
+
+import math
+import os
+from typing import Dict, Optional
+
+import cv2
+import matplotlib
+import numpy as np
+import pandas as pd
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+from .flow import image_angle_deg  # noqa: E402
+
+
+def _angle_to_bgr(deg: float):
+    hsv = np.uint8([[[int(deg / 2) % 180, 220, 255]]])
+    b, g, r = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0, 0]
+    return int(b), int(g), int(r)
+
+
+def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict, row: dict,
+             ash_mask: Optional[np.ndarray] = None, ignore_regions=(), reference_roi=None,
+             arrow_step: int = 20, arrow_scale: float = 6.0, motion_threshold: float = 0.3,
+             draw_ash: bool = True) -> np.ndarray:
+    img = frame.copy()
+    present = bool(row.get("plume_present", True))
+    x, y, w, h = box
+
+    if draw_ash and ash_mask is not None and present:
+        cnts, _ = cv2.findContours((ash_mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL,
+                                   cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(img, cnts, -1, (255, 0, 255), 1, cv2.LINE_AA)
+    for rx, ry, rw, rh in ignore_regions:
+        cv2.rectangle(img, (rx, ry), (rx + rw, ry + rh), (60, 60, 160), 1)
+    if reference_roi:
+        rx, ry, rw, rh = reference_roi
+        cv2.rectangle(img, (rx, ry), (rx + rw, ry + rh), (255, 180, 0), 1)
+
+    colour = (0, 255, 0) if present else (150, 150, 150)
+    cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
+
+    if present and flow_box is not None:
+        s = arrow_step
+        for yy in range(s // 2, h, s):
+            for xx in range(s // 2, w, s):
+                fx, fy = flow_box[yy, xx]
+                if math.hypot(fx, fy) < motion_threshold:
+                    continue
+                p0 = (x + xx, y + yy)
+                p1 = (int(p0[0] + fx * arrow_scale), int(p0[1] + fy * arrow_scale))
+                cv2.arrowedLine(img, p0, p1, _angle_to_bgr(image_angle_deg(fx, fy)), 1,
+                                cv2.LINE_AA, tipLength=0.3)
+        dx, dy = stats.get("dx_px"), stats.get("dy_px")
+        if dx is not None and not np.isnan(dx) and math.hypot(dx, dy) > 1e-6:
+            n = math.hypot(dx, dy)
+            L = max(25.0, min(w, h) * 0.35)
+            c = (x + w // 2, y + h // 2)
+            e = (int(c[0] + dx / n * L), int(c[1] + dy / n * L))
+            cv2.arrowedLine(img, c, e, (0, 0, 0), 6, cv2.LINE_AA, tipLength=0.25)
+            cv2.arrowedLine(img, c, e, (0, 0, 255), 3, cv2.LINE_AA, tipLength=0.25)
+        top = row.get("plume_top_y")
+        if top is not None and not np.isnan(top):
+            cv2.line(img, (x, int(top)), (x + w, int(top)), (255, 255, 0), 1, cv2.LINE_AA)
+
+    # text panel
+    t = row.get("clock") or f"t = {row['time_s']:6.2f} s"
+    lines = [f"frame {row['frame']}   {t}"]
+    if not present:
+        lines.append(f"NO PLUME DETECTED (ash {100 * row.get('ash_fraction', 0):.1f}% of box)")
+    else:
+        unit = "px/step"
+        lines += [f"dx = {stats['dx_px']:+.2f}  up = {stats['vertical_up_px']:+.2f} {unit}",
+                  f"|v| median = {stats['median_mag_px']:.2f} {unit}",
+                  f"direction = {stats['direction_deg']:5.1f} deg (90 = up)",
+                  f"ash in box = {100 * row.get('ash_fraction', 1):.0f}%"]
+        if not np.isnan(row.get("speed_m_s", np.nan)):
+            lines.append(f"speed approx. {row['speed_m_s']:.1f} m/s (calibrated)")
+        if not np.isnan(row.get("plume_top_height_m", np.nan)):
+            pre = ">=" if row.get("plume_top_clipped") else "approx."
+            lines.append(f"top {pre} {row['plume_top_height_m']:.0f} m above vent")
+    pad, lh = 8, 17
+    bw = 10 + 7 * max(len(s) for s in lines)
+    bh = pad * 2 + lh * len(lines)
+    H, W = img.shape[:2]
+    # put the panel in the top corner farthest from the box
+    px = 5 if (x + w / 2) > W / 2 else W - bw - 5
+    py = 5
+    ov = img.copy()
+    cv2.rectangle(ov, (px, py), (px + bw, py + bh), (0, 0, 0), -1)
+    img = cv2.addWeighted(ov, 0.55, img, 0.45, 0)
+    for i, s in enumerate(lines):
+        col = (80, 80, 255) if (not present and i == 1) else (255, 255, 255)
+        cv2.putText(img, s, (px + pad, py + pad + lh * (i + 1) - 4), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42, col, 1, cv2.LINE_AA)
+    return img
+
+
+def _shade_absent(ax, df: pd.DataFrame, x: str):
+    if "plume_present" not in df or df["plume_present"].all():
+        return
+    absent = ~df["plume_present"].astype(bool).values
+    t = df[x].values
+    start = None
+    for i, a in enumerate(absent):
+        if a and start is None:
+            start = t[i]
+        if (not a or i == len(absent) - 1) and start is not None:
+            ax.axvspan(start, t[i], color="#d5d8dc", alpha=0.6, lw=0)
+            start = None
+
+
+def make_plots(df: pd.DataFrame, out_dir: str, time_col: str = "time_s",
+               time_label: str = "Video time (s)", speed_unit: str = "px/step") -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    t = df[time_col]
+
+    def save(fig, name):
+        p = os.path.join(out_dir, name)
+        fig.tight_layout()
+        fig.savefig(p, dpi=150)
+        plt.close(fig)
+        out[name[:-4]] = p
+
+    note = " (grey = no plume detected)" if "plume_present" in df and not df["plume_present"].all() else ""
+
+    fig, ax = plt.subplots(figsize=(8, 3.2))
+    _shade_absent(ax, df, time_col)
+    ax.plot(t, df["median_mag_px"], color="#9aa5b1", lw=0.8, label="per step")
+    ax.plot(t, df["median_mag_px_smooth"], color="#c0392b", lw=2, label="smoothed")
+    ax.set(xlabel=time_label, ylabel=f"Median displacement ({speed_unit})",
+           title="Motion magnitude" + note)
+    ax.grid(alpha=0.3); ax.legend(frameon=False)
+    save(fig, "plot_magnitude.png")
+
+    fig, ax = plt.subplots(figsize=(8, 3.2))
+    _shade_absent(ax, df, time_col)
+    ax.plot(t, df["dx_px_smooth"], color="#2471a3", lw=2, label="horizontal (+ right)")
+    ax.plot(t, df["vertical_up_px_smooth"], color="#d68910", lw=2, label="vertical (+ up)")
+    ax.plot(t, df["dx_px"], color="#2471a3", lw=0.6, alpha=0.35)
+    ax.plot(t, df["vertical_up_px"], color="#d68910", lw=0.6, alpha=0.35)
+    ax.axhline(0, color="k", lw=0.6)
+    ax.set(xlabel=time_label, ylabel=f"Displacement ({speed_unit})",
+           title="Horizontal and vertical motion components" + note)
+    ax.grid(alpha=0.3); ax.legend(frameon=False)
+    save(fig, "plot_components.png")
+
+    fig, ax = plt.subplots(figsize=(8, 3.2))
+    _shade_absent(ax, df, time_col)
+    ax.scatter(t, df["direction_deg"], s=4, color="#9aa5b1", label="per step")
+    ax.plot(t, df["direction_deg_smooth"], color="#7d3c98", lw=2, label="smoothed")
+    ax.set(xlabel=time_label, ylabel="Direction (deg, 90 = up)",
+           title="Apparent motion direction" + note, ylim=(0, 360))
+    ax.set_yticks([0, 90, 180, 270, 360])
+    ax.grid(alpha=0.3); ax.legend(frameon=False)
+    save(fig, "plot_direction.png")
+
+    fig, ax = plt.subplots(figsize=(8, 3.2))
+    _shade_absent(ax, df, time_col)
+    ax.plot(t, 100 * df["ash_fraction"], color="#117a65", lw=1.5, label="ash in box")
+    ax.plot(t, 100 * df["active_fraction"], color="#9aa5b1", lw=1, label="moving pixels in box")
+    ax.set(xlabel=time_label, ylabel="% of box", title="Plume presence and visible spread")
+    ax.grid(alpha=0.3); ax.legend(frameon=False)
+    save(fig, "plot_presence.png")
+
+    if df["plume_top_y"].notna().any():
+        fig, ax = plt.subplots(figsize=(8, 3.2))
+        _shade_absent(ax, df, time_col)
+        if df["plume_top_height_m"].notna().any():
+            ax.plot(t, df["plume_top_height_m"], ".", color="#9aa5b1", ms=3)
+            ax.plot(t, df["plume_top_height_m_smooth"], color="#117a65", lw=2)
+            ax.set_ylabel("Plume top (m above vent, rough)")
+        else:
+            ax.plot(t, -df["plume_top_y"], ".", color="#9aa5b1", ms=3)
+            ax.plot(t, -df["plume_top_y_smooth"], color="#117a65", lw=2)
+            ax.set_ylabel("Plume top (-pixel row, up = higher)")
+        ax.set(xlabel=time_label, title="Plume-top height (tracked edge)" + note)
+        ax.grid(alpha=0.3)
+        save(fig, "plot_plume_top.png")
+
+    d = df[df["direction_deg"].notna()]
+    if len(d):
+        fig = plt.figure(figsize=(4, 4))
+        ax = fig.add_subplot(111, projection="polar")
+        ax.hist(np.radians(d["direction_deg"]), bins=np.linspace(0, 2 * np.pi, 25),
+                weights=d["median_mag_px"], color="#c0392b", alpha=0.75)
+        ax.set_title("Direction rose (weighted by magnitude)", fontsize=10)
+        ax.set_yticklabels([])
+        save(fig, "plot_direction_rose.png")
+    return out

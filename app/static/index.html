@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>plumeflow</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header class="top">
+  <div class="brand">plumeflow <span class="muted">plume movement analysis</span></div>
+  <div class="muted small">Values are apparent image motion unless the video is calibrated.</div>
+</header>
+
+<div class="layout">
+  <aside class="side">
+    <h2>Videos</h2>
+    <ul id="samples" class="samples"></ul>
+
+    <label class="upload">
+      <input type="file" id="file" accept="video/*">
+      <span>Upload a video</span>
+      <span class="muted small">mp4, mov, avi, mkv</span>
+    </label>
+    <div id="upload-status" class="small muted"></div>
+  </aside>
+
+  <main class="main">
+    <section id="empty" class="panel empty">Pick a video on the left to start.</section>
+
+    <section id="setup" class="panel" hidden>
+      <div class="panel-head">
+        <div>
+          <h1 id="v-name"></h1>
+          <p id="v-desc" class="muted"></p>
+        </div>
+        <div id="v-info" class="small muted right"></div>
+      </div>
+
+      <div class="viewer">
+        <div class="stage" id="stage">
+          <img id="frame" alt="">
+          <div id="box" class="box" hidden><span>analysis box</span></div>
+        </div>
+        <div class="scrub">
+          <input type="range" id="scrub" min="0" value="0">
+          <span id="scrub-label" class="small mono"></span>
+        </div>
+        <p class="hint small muted">Drag on the frame to draw the box around the vent / plume. With tracking on, the box follows the plume from there.</p>
+      </div>
+
+      <div class="settings">
+        <label>Box (x y w h)
+          <input id="roi" class="mono" type="text" spellcheck="false">
+        </label>
+        <label>Ash detection
+          <select id="detector">
+            <option value="none">None (fixed box)</option>
+            <option value="heuristic">Heuristic (dark ash vs sky)</option>
+            <option value="colour">Colour model (from preset)</option>
+          </select>
+        </label>
+        <label class="check"><input id="tracking" type="checkbox"> Track the plume</label>
+        <label>Start frame <input id="start" type="number" min="0"></label>
+        <label>End frame <input id="end" type="number" min="0" placeholder="last"></label>
+        <label>Every Nth frame <input id="step" type="number" min="1"></label>
+        <label>Real seconds per frame <input id="spf" type="number" step="any" min="0" placeholder="video time"></label>
+      </div>
+
+      <div class="actions">
+        <button id="run" class="primary">Run analysis</button>
+        <button id="reset" class="ghost">Reset to preset</button>
+        <div id="progress" class="progress" hidden><div></div></div>
+        <span id="status" class="small muted"></span>
+      </div>
+    </section>
+
+    <section id="results" class="panel" hidden>
+      <div class="panel-head">
+        <h1>Results</h1>
+        <div class="downloads small">
+          <a id="dl-csv" download>measurements.csv</a>
+          <a id="dl-summary" download>summary.json</a>
+          <a id="dl-config" download>config.json</a>
+        </div>
+      </div>
+      <div class="result-grid">
+        <video id="out-video" controls muted playsinline loop></video>
+        <dl id="stats" class="stats"></dl>
+      </div>
+      <h2>Graphs</h2>
+      <div id="plots" class="plots"></div>
+    </section>
+  </main>
+</div>
+
+<div id="lightbox" class="lightbox" hidden><img alt=""></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+{
+  "video": "synthetic_plume.mp4",
+  "fps": 25.0,
+  "resolution_original": [
+    640,
+    400
+  ],
+  "resolution_processed": [
+    640,
+    400
+  ],
+  "duration_s": 16.0,
+  "roi_xywh": [
+    180,
+    40,
+    340,
+    260
+  ],
+  "frame_pairs_analysed": 399,
+  "processing_time_s": 6.71,
+  "processing_fps": 59.46,
+  "median_dx_px_per_frame": -0.606,
+  "median_up_px_per_frame": 1.58,
+  "median_magnitude_px_per_frame": 1.847,
+  "mean_direction_deg": 87.2,
+  "mean_active_fraction": 0.075,
+  "frame_to_frame_direction_jitter_deg": 3.46
+}

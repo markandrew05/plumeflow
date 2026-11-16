@@ -1,0 +1,6 @@
+run,steps_scored,dir_MAE_deg,dir_median_AE_deg,dir_MAE_smoothed_deg,agree_within_22.5deg_%,agree_within_45deg_%,speed_ratio_median,dir_jitter_deg,processing_steps_per_s,presence_precision,presence_recall,onset_true_s,onset_detected_s,top_y_median_abs_err_px,box_right_edge_max_px
+A_clean_full,359,2.5,2.3,1.0,100.0,100.0,0.91,3.33,60.7,,,,,,
+B_clean_no_texture_mask,359,2.5,2.1,1.4,100.0,100.0,0.55,2.81,64.5,,,,,,
+C_shaky_uncompensated,359,60.4,50.4,24.5,24.2,45.1,1.61,105.17,64.8,,,,,,
+D_shaky_ref_compensated,359,12.6,7.5,3.9,87.5,96.1,0.92,14.05,54.2,,,,,,
+E_onset_cloud_tracking,321,12.6,3.5,7.0,83.5,93.1,0.83,5.38,65.5,1.0,0.991,3.04,3.16,4.0,509.0

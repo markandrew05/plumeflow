@@ -1,0 +1,34 @@
+[
+  {
+    "id": "mayon-2026-10-30",
+    "name": "Mayon, 30 Oct 2026",
+    "description": "PHIVOLCS Lignon Hill camera (via news broadcast), cut to the eruption. Calibrated: colour ash detector, tracking, metres and wall-clock time.",
+    "video": "app/clips/mayon_2026-10-30_cut.mp4",
+    "config": "app/clips/mayon_2026-10-30_cut.json",
+    "thumb_frame": 340
+  },
+  {
+    "id": "kanlaon-2025-04-08",
+    "name": "Kanlaon, 8 Apr 2025",
+    "description": "Explosive eruption at 05:51 seen from the Lower Masulog camera (VKLM). Column rises straight up from onset. Colour detector, tracking, wall-clock time. Source: PHIVOLCS-DOST, public domain (Wikimedia Commons).",
+    "video": "app/clips/kanlaon_2025-04-08.mp4",
+    "config": "app/clips/kanlaon_2025-04-08.json",
+    "thumb_frame": 700
+  },
+  {
+    "id": "kanlaon-2024-12-09",
+    "name": "Kanlaon, 9 Dec 2024",
+    "description": "Explosive eruption at 15:03 with a grey plume next to white cumulus and a flow down the slope. Heuristic detector, tracking. Source: PHIVOLCS-DOST, public domain (Wikimedia Commons).",
+    "video": "app/clips/kanlaon_2024-12-09.mp4",
+    "config": "app/clips/kanlaon_2024-12-09.json",
+    "thumb_frame": 380
+  },
+  {
+    "id": "taal-2021-07-01",
+    "name": "Taal, 1 Jul 2021",
+    "description": "Dark phreatomagmatic plume from the Main Crater lake, followed by spreading base surges. Heuristic detector, tracking. Source: PHIVOLCS-DOST, public domain (Wikimedia Commons).",
+    "video": "app/clips/taal_2021-07-01.mp4",
+    "config": "app/clips/taal_2021-07-01.json",
+    "thumb_frame": 200
+  }
+]

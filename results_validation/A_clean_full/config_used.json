@@ -1,0 +1,77 @@
+{
+  "roi": [
+    180,
+    40,
+    340,
+    260
+  ],
+  "reference_roi": null,
+  "ignore_regions": [],
+  "max_width": 960,
+  "blur_ksize": 5,
+  "frame_step": 1,
+  "start_frame": 0,
+  "end_frame": null,
+  "flow": {
+    "pyr_scale": 0.5,
+    "levels": 4,
+    "winsize": 21,
+    "iterations": 3,
+    "poly_n": 7,
+    "poly_sigma": 1.5
+  },
+  "motion_threshold": 0.3,
+  "texture_threshold": 4.0,
+  "smooth_window": 9,
+  "detection": {
+    "method": "none",
+    "ash_sample_frame": null,
+    "ash_sample_rect": null,
+    "extra_ash_samples": [],
+    "background_frames": [],
+    "histogram_bins": 16,
+    "probability_threshold": 0.6,
+    "max_saturation": 90,
+    "darkness_delta": 35,
+    "min_component_px": 30,
+    "present_on_fraction": 0.04,
+    "present_off_fraction": 0.02,
+    "min_frames_on": 3,
+    "min_frames_off": 3,
+    "adaptive_presence": true,
+    "stats_on_ash_only": true
+  },
+  "tracking": {
+    "enabled": true,
+    "growth_px": 3,
+    "min_fragment_px": 40,
+    "min_motion": 0.05,
+    "min_motion_fraction": 0.3,
+    "reseed_from_source": true,
+    "lost_after": 5,
+    "padding": 0.08,
+    "smoothing": 0.35,
+    "max_side_step": 0.12,
+    "max_side_step_px": 12,
+    "min_size": [
+      40,
+      40
+    ],
+    "max_size_fraction": 0.7,
+    "anchor_bottom": false
+  },
+  "calibration": {
+    "seconds_per_frame": null,
+    "clock_ref_frame": null,
+    "clock_ref_time": null,
+    "distance_m": null,
+    "horizon_y": null,
+    "ref_y": null,
+    "ref_height_m": null,
+    "vent_height_m": null
+  },
+  "write_video": true,
+  "draw_ash_outline": true,
+  "arrow_step": 20,
+  "arrow_scale": 6.0
+}

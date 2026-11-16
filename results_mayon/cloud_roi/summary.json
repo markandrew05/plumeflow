@@ -1,0 +1,28 @@
+{
+  "video": "mayon_ash_timelapse_2026-02-09.mp4",
+  "fps": 29.97,
+  "resolution_original": [
+    640,
+    360
+  ],
+  "resolution_processed": [
+    640,
+    360
+  ],
+  "duration_s": 120.95,
+  "roi_xywh": [
+    440,
+    190,
+    200,
+    90
+  ],
+  "frame_pairs_analysed": 350,
+  "processing_time_s": 2.17,
+  "processing_fps": 161.48,
+  "median_dx_px_per_frame": -0.956,
+  "median_up_px_per_frame": 0.096,
+  "median_magnitude_px_per_frame": 1.038,
+  "mean_direction_deg": 176.0,
+  "mean_active_fraction": 0.546,
+  "frame_to_frame_direction_jitter_deg": 2.6
+}

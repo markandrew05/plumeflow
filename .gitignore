@@ -1,0 +1,14 @@
+# environment / build
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.DS_Store
+.claude/
+
+# web UI: generated at runtime
+app/runs/
+app/uploads/
+app/samples/
+*.part.mp4
