@@ -9,109 +9,134 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">plumeflow <span class="muted">see where a volcano's ash cloud goes</span></div>
+  <div class="brand">plumeflow</div>
+  <div class="tagline">Follow a volcano's ash cloud in a video</div>
 </header>
 
 <div class="layout">
+  <!-- videos -->
   <aside class="side">
-    <h2><span class="num">1</span> Choose a video</h2>
+    <div class="side-title">Videos</div>
     <ul id="samples" class="samples"></ul>
-
     <label class="upload">
       <input type="file" id="file" accept="video/*">
-      <span>Or use your own video</span>
-      <span class="muted small">Click to choose a file</span>
+      <span class="upload-plus">+</span>
+      <span>Add your own video</span>
     </label>
     <div id="upload-status" class="small muted"></div>
   </aside>
 
   <main class="main">
-    <section id="empty" class="panel empty">
-      <p class="big">Pick a volcano video on the left.</p>
-      <p class="muted">The tool watches the ash cloud and tells you which way it moves, how fast, and how high it gets.</p>
+    <!-- nothing picked yet -->
+    <section id="empty" class="welcome">
+      <h1>See where the ash goes</h1>
+      <p>Pick a volcano video on the left. plumeflow watches the ash cloud and tells you which way it moves,
+        how fast, and how high it gets.</p>
+      <ol class="how">
+        <li><b>Pick a video</b><span>Four real eruptions are ready to try.</span></li>
+        <li><b>Check the box</b><span>It marks where the ash comes out of the crater.</span></li>
+        <li><b>Press Analyse</b><span>Takes about 5 to 30 seconds.</span></li>
+      </ol>
     </section>
 
-    <section id="setup" class="panel" hidden>
-      <div class="panel-head">
+    <!-- workspace -->
+    <section id="setup" hidden>
+      <div class="title-row">
         <div>
           <h1 id="v-name"></h1>
           <p id="v-desc" class="muted"></p>
         </div>
-        <div id="v-info" class="small muted right"></div>
+        <div id="v-chips" class="chips"></div>
       </div>
 
-      <h2><span class="num">2</span> Mark where the ash comes out</h2>
-      <p class="hint">The orange box should sit on top of the crater, where the ash cloud starts.
-        It's already placed for you. To move it, click and drag on the picture to draw a new box.</p>
+      <div class="work">
+        <!-- left: picture / result video -->
+        <div class="media card">
+          <div class="tabs">
+            <button id="tab-setup" class="tab active">Set up</button>
+            <button id="tab-result" class="tab" disabled>Result video</button>
+          </div>
 
-      <div class="viewer">
-        <div class="stage" id="stage">
-          <img id="frame" alt="">
-          <div id="box" class="box" hidden><span>ash starts here</span></div>
-        </div>
-        <div class="scrub">
-          <span class="small muted">Look through the video</span>
-          <input type="range" id="scrub" min="0" value="0">
-          <span id="scrub-label" class="small mono"></span>
-        </div>
-      </div>
+          <div id="pane-setup">
+            <div class="stage" id="stage">
+              <img id="frame" alt="Video frame">
+              <div id="box" class="box" hidden><span>ash starts here</span></div>
+            </div>
+            <div class="scrub">
+              <input type="range" id="scrub" min="0" value="0" aria-label="Move through the video">
+              <span id="scrub-label" class="mono small"></span>
+            </div>
+          </div>
 
-      <h2 class="step3"><span class="num">3</span> Analyse</h2>
-      <div class="actions">
-        <button id="run" class="primary">Analyse this video</button>
-        <div id="progress" class="progress" hidden><div></div></div>
-        <span id="status" class="small muted"></span>
-      </div>
-
-      <details class="advanced">
-        <summary>Advanced settings <span class="muted small">(you can leave these alone)</span></summary>
-        <div class="settings">
-          <label>Box position (x, y, width, height in pixels)
-            <input id="roi" class="mono" type="text" spellcheck="false">
-          </label>
-          <label>How to spot the ash
-            <select id="detector">
-              <option value="heuristic">Automatic (dark ash against sky)</option>
-              <option value="colour">Learned colours (set up for this video)</option>
-              <option value="none">Don't look for ash, just measure motion in the box</option>
-            </select>
-          </label>
-          <label class="check"><input id="tracking" type="checkbox"> Let the box follow the cloud as it grows</label>
-          <label>Start at frame <input id="start" type="number" min="0"></label>
-          <label>Stop at frame <input id="end" type="number" min="0" placeholder="end of video"></label>
-          <label>Look at every Nth frame <span class="muted">(higher = faster, less detail)</span>
-            <input id="step" type="number" min="1"></label>
-          <label>For timelapses: real seconds between frames
-            <input id="spf" type="number" step="any" min="0" placeholder="not a timelapse"></label>
-          <div class="reset-row"><button id="reset" class="ghost">Put settings back</button></div>
-        </div>
-      </details>
-    </section>
-
-    <section id="results" class="panel" hidden>
-      <h1>What happened</h1>
-      <p id="story" class="story"></p>
-
-      <div class="result-grid">
-        <div>
-          <video id="out-video" controls muted playsinline loop></video>
-          <p class="small muted legend">Green box: the ash cloud being followed. Red arrow: the direction it moves. Pink outline: what the tool thinks is ash.</p>
-        </div>
-        <div>
-          <dl id="stats" class="stats"></dl>
-          <div class="downloads small">
-            <a id="dl-csv" download>Download the numbers (spreadsheet)</a>
-            <a id="dl-summary" download>Summary file</a>
-            <a id="dl-config" download>Settings file</a>
+          <div id="pane-result" hidden>
+            <video id="out-video" controls muted playsinline loop></video>
+            <ul class="legend small">
+              <li><i class="sw green"></i>Box following the ash cloud</li>
+              <li><i class="sw red"></i>Direction it moves</li>
+              <li><i class="sw pink"></i>What the tool sees as ash</li>
+            </ul>
           </div>
         </div>
+
+        <!-- right: steps and results -->
+        <div class="panel">
+          <div class="card step">
+            <div class="step-head"><span class="num">1</span>Check the box</div>
+            <p class="small muted">The orange box should sit where the ash cloud comes out of the crater.
+              It's already in place. To change it, drag across the picture.</p>
+            <button id="reset-box" class="link small">Put the box back</button>
+          </div>
+
+          <div class="card step">
+            <div class="step-head"><span class="num">2</span>Analyse</div>
+            <button id="run" class="primary wide">Analyse this video</button>
+            <div id="progress" class="progress" hidden><div></div></div>
+            <div id="status" class="small muted status"></div>
+          </div>
+
+          <div id="results" class="card results" hidden>
+            <div class="step-head">What happened</div>
+            <div class="tiles" id="tiles"></div>
+            <p id="story" class="story"></p>
+            <div class="downloads small">
+              <a id="dl-csv" download>Download numbers (CSV)</a>
+              <a id="dl-summary" download>Summary (JSON)</a>
+            </div>
+          </div>
+
+          <details class="card advanced">
+            <summary>Advanced settings</summary>
+            <p class="small muted">Optional. The sample videos are already set up.</p>
+            <div class="settings">
+              <label>How to spot the ash
+                <select id="detector">
+                  <option value="heuristic">Automatic (dark ash against sky)</option>
+                  <option value="colour">Learned colours (set up for this video)</option>
+                  <option value="none">Don't look for ash, just measure motion</option>
+                </select>
+              </label>
+              <label class="check"><input id="tracking" type="checkbox"> Let the box follow the cloud</label>
+              <div class="two">
+                <label>Start at frame <input id="start" type="number" min="0"></label>
+                <label>Stop at frame <input id="end" type="number" min="0" placeholder="end"></label>
+              </div>
+              <label>Use every Nth frame <span class="muted">(higher is faster)</span>
+                <input id="step" type="number" min="1"></label>
+              <label>Timelapse: real seconds between frames
+                <input id="spf" type="number" step="any" min="0" placeholder="not a timelapse"></label>
+              <label>Box in pixels (x y width height)
+                <input id="roi" class="mono" type="text" spellcheck="false"></label>
+              <button id="reset" class="ghost">Restore all settings</button>
+            </div>
+          </details>
+        </div>
       </div>
 
-      <details class="advanced">
-        <summary>Graphs</summary>
+      <section id="graphs" class="graphs" hidden>
+        <div class="section-title">Graphs</div>
         <div id="plots" class="plots"></div>
-      </details>
-      <p class="small muted note" id="note"></p>
+        <p class="small muted" id="note"></p>
+      </section>
     </section>
   </main>
 </div>
