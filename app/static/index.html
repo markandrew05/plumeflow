@@ -116,6 +116,7 @@
                 </select>
               </label>
               <label class="check"><input id="tracking" type="checkbox"> Let the box follow the cloud</label>
+              <label class="check"><input id="overlay-full" type="checkbox"> Show technical numbers on the result video</label>
               <div class="two">
                 <label>Start at frame <input id="start" type="number" min="0"></label>
                 <label>Stop at frame <input id="end" type="number" min="0" placeholder="end"></label>
@@ -133,9 +134,16 @@
       </div>
 
       <section id="graphs" class="graphs" hidden>
-        <div class="section-title">Graphs</div>
-        <div id="plots" class="plots"></div>
-        <p class="small muted" id="note"></p>
+        <div class="section-head">
+          <div class="section-title">Over time</div>
+          <div class="small muted">Point at a chart to read it. Click to jump the result video to that moment.</div>
+        </div>
+        <div id="charts" class="charts"></div>
+        <details class="more-graphs">
+          <summary>Detailed graphs</summary>
+          <div id="plots" class="plots"></div>
+        </details>
+        <p class="small muted note" id="note"></p>
       </section>
     </section>
   </main>

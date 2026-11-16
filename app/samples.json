@@ -2,33 +2,49 @@
   {
     "id": "mayon-2026-10-30",
     "name": "Mayon, 30 Oct 2026",
-    "description": "Mayon Volcano, Albay. A grey ash cloud rises and drifts left. This video is set up to give real heights in metres and real clock times.",
+    "description": "A grey ash cloud rises and drifts left. This video is set up to give real heights in metres and real clock times.",
     "video": "app/clips/mayon_2026-10-30_cut.mp4",
     "config": "app/clips/mayon_2026-10-30_cut.json",
-    "thumb_frame": 340
+    "thumb_frame": 340,
+    "volcano": "Mayon",
+    "place": "Albay",
+    "date": "30 Oct 2026",
+    "setup_frame": 100
   },
   {
     "id": "kanlaon-2025-04-08",
     "name": "Kanlaon, 8 Apr 2025",
-    "description": "Kanlaon Volcano, Negros, at sunrise. The eruption starts a few seconds in and a tall column shoots straight up. Video: PHIVOLCS.",
+    "description": "At sunrise. The eruption starts a few seconds in and a tall column shoots straight up. Video: PHIVOLCS.",
     "video": "app/clips/kanlaon_2025-04-08.mp4",
     "config": "app/clips/kanlaon_2025-04-08.json",
-    "thumb_frame": 700
+    "thumb_frame": 700,
+    "volcano": "Kanlaon",
+    "place": "Negros",
+    "date": "8 Apr 2025",
+    "setup_frame": 120
   },
   {
     "id": "kanlaon-2024-12-09",
     "name": "Kanlaon, 9 Dec 2024",
-    "description": "Kanlaon Volcano, Negros. A grey ash cloud grows next to white rain clouds, and hot ash flows down the slope. Video: PHIVOLCS.",
+    "description": "A grey ash cloud grows next to white rain clouds, and hot ash flows down the slope. Video: PHIVOLCS.",
     "video": "app/clips/kanlaon_2024-12-09.mp4",
     "config": "app/clips/kanlaon_2024-12-09.json",
-    "thumb_frame": 380
+    "thumb_frame": 380,
+    "volcano": "Kanlaon",
+    "place": "Negros",
+    "date": "9 Dec 2024",
+    "setup_frame": 40
   },
   {
     "id": "taal-2021-07-01",
     "name": "Taal, 1 Jul 2021",
-    "description": "Taal Volcano, Batangas. A dark ash cloud bursts from the crater lake and spreads out along the ground. Video: PHIVOLCS.",
+    "description": "A dark ash cloud bursts from the crater lake and spreads out along the ground. Video: PHIVOLCS.",
     "video": "app/clips/taal_2021-07-01.mp4",
     "config": "app/clips/taal_2021-07-01.json",
-    "thumb_frame": 200
+    "thumb_frame": 200,
+    "volcano": "Taal",
+    "place": "Batangas",
+    "date": "1 Jul 2021",
+    "setup_frame": 0
   }
 ]

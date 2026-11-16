@@ -22,10 +22,65 @@ def _angle_to_bgr(deg: float):
     return int(b), int(g), int(r)
 
 
+def _label(img, text, org, scale=0.5, fg=(255, 255, 255), bg=(0, 0, 0)):
+    """Text on a solid rounded-ish background; org = top-left corner."""
+    (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+    x, y = org
+    cv2.rectangle(img, (x, y), (x + tw + 12, y + th + base + 8), bg, -1)
+    cv2.putText(img, text, (x + 6, y + th + 4), cv2.FONT_HERSHEY_SIMPLEX, scale, fg, 1, cv2.LINE_AA)
+    return tw + 12, th + base + 8
+
+
+def _annotate_simple(frame, box, stats, row, ash_mask=None):
+    """Plain overlay for non-specialists: outline, box, one arrow, short labels."""
+    img = frame.copy()
+    H, W = img.shape[:2]
+    present = bool(row.get("plume_present", True))
+    x, y, w, h = box
+    if ash_mask is not None and present:
+        cnts, _ = cv2.findContours((ash_mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL,
+                                   cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(img, cnts, -1, (255, 0, 255), 1, cv2.LINE_AA)
+    colour = (60, 200, 70) if present else (170, 170, 170)
+    cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
+    if present:
+        dx, dy = stats.get("dx_px"), stats.get("dy_px")
+        if dx is not None and not np.isnan(dx) and math.hypot(dx, dy) > 1e-6:
+            n = math.hypot(dx, dy)
+            L = max(25.0, min(w, h) * 0.35)
+            c = (x + w // 2, y + h // 2)
+            e = (int(c[0] + dx / n * L), int(c[1] + dy / n * L))
+            cv2.arrowedLine(img, c, e, (255, 255, 255), 7, cv2.LINE_AA, tipLength=0.3)
+            cv2.arrowedLine(img, c, e, (40, 40, 230), 4, cv2.LINE_AA, tipLength=0.3)
+    # labels: time, state, speed / height
+    t = row.get("clock") or f"{int(row['time_s'] // 60)}:{int(row['time_s'] % 60):02d}"
+    lines = [t]
+    if not present:
+        lines.append("No ash in the box")
+    else:
+        sp = row.get("speed_m_s", np.nan)
+        if sp is not None and not np.isnan(sp):
+            lines.append(f"Moving {sp:.0f} m/s")
+        hm = row.get("plume_top_height_m", np.nan)
+        if hm is not None and not np.isnan(hm):
+            lines.append(("Top above " if row.get("plume_top_clipped") else "Top ") + f"{hm:,.0f} m")
+        if len(lines) == 1:
+            lines.append("Ash cloud")
+    px = 8 if (x + w / 2) > W / 2 else W - 8 - max(cv2.getTextSize(s, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0][0] + 12 for s in lines)
+    py = 8
+    for i, s in enumerate(lines):
+        bg = (40, 40, 40) if i == 0 else ((60, 140, 60) if present else (90, 90, 90))
+        _, lh = _label(img, s, (px, py), bg=bg)
+        py += lh + 3
+    return img
+
+
 def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict, row: dict,
              ash_mask: Optional[np.ndarray] = None, ignore_regions=(), reference_roi=None,
              arrow_step: int = 20, arrow_scale: float = 6.0, motion_threshold: float = 0.3,
-             draw_ash: bool = True) -> np.ndarray:
+             draw_ash: bool = True, simple: bool = False) -> np.ndarray:
+    if simple:
+        return _annotate_simple(frame, box, stats, row, ash_mask if draw_ash else None)
     img = frame.copy()
     present = bool(row.get("plume_present", True))
     x, y, w, h = box

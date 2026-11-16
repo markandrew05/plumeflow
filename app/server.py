@@ -158,6 +158,7 @@ def build_config(base: dict, opts: dict) -> AnalysisConfig:
     if opts.get("detector"):
         cfg.detection.method = opts["detector"]
     cfg.tracking.enabled = bool(opts.get("tracking", True))
+    cfg.overlay = "full" if opts.get("overlay") == "full" else "simple"
     spf = opts.get("seconds_per_frame")
     cfg.calibration.seconds_per_frame = float(spf) if spf not in (None, "", 0) else None
     if not base and cfg.detection.method != "none":

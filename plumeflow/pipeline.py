@@ -206,7 +206,7 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
             outline = tracker.region if (tracker is not None and tracker.region is not None and present) else ash
             writer.write(annotate(frame, box, flow_box, stats, row, outline, ignore_regions, ref_roi,
                                   cfg.arrow_step, cfg.arrow_scale, cfg.motion_threshold,
-                                  cfg.draw_ash_outline))
+                                  cfg.draw_ash_outline, simple=cfg.overlay == "simple"))
         prev_gray = gray
         if progress:
             progress(k + 1, n_total)

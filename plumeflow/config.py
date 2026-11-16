@@ -130,6 +130,7 @@ class AnalysisConfig:
     draw_ash_outline: bool = True
     arrow_step: int = 20
     arrow_scale: float = 6.0
+    overlay: str = "full"               # "full" (all numbers) or "simple" (plain labels)
 
     # ------------------------------------------------------------------ io --
     def to_dict(self) -> dict:
@@ -153,6 +154,8 @@ class AnalysisConfig:
             raise ValueError("frame_step must be >= 1")
         if self.end_frame is not None and self.end_frame <= self.start_frame:
             raise ValueError("end_frame must be greater than start_frame")
+        if self.overlay not in ("full", "simple"):
+            raise ValueError(f"unknown overlay {self.overlay!r}")
         if self.detection.method not in ("none", "heuristic", "colour"):
             raise ValueError(f"unknown detection method {self.detection.method!r}")
         if self.detection.method == "colour" and (

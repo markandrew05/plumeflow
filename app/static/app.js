@@ -20,8 +20,9 @@ async function loadSamples() {
     const li = document.createElement("li");
     li.dataset.id = "s:" + s.id;
     li.innerHTML = `<img src="${s.thumb_url}" alt=""><div><div class="t"></div><div class="s"></div></div>`;
-    li.querySelector(".t").textContent = s.name;
-    li.querySelector(".s").textContent = `${Math.round(s.info.duration_s)} seconds`;
+    li.querySelector(".t").innerHTML = s.volcano
+      ? `${esc(s.volcano)} <span class="place">· ${esc(s.place)}</span>` : esc(s.name);
+    li.querySelector(".s").textContent = `${s.date || ""}${s.date ? " · " : ""}${Math.round(s.info.duration_s)} s`;
     li.onclick = () => selectVideo({ ...s, id: "s:" + s.id });
     ul.appendChild(li);
   }
@@ -39,10 +40,10 @@ function selectVideo(v) {
   $("setup").hidden = false;
   clearResults();
   $("run").textContent = "Analyse this video";
-  $("v-name").textContent = v.name;
+  $("v-name").textContent = v.volcano ? `${v.volcano} Volcano` : v.name;
   $("v-desc").textContent = v.description || "Your own video. Drag a box over the crater, then press Analyse.";
 
-  const chips = [`${Math.round(v.info.duration_s)} seconds`];
+  const chips = [v.place, v.date, `${Math.round(v.info.duration_s)} seconds`].filter(Boolean);
   const cal = v.config && v.config.calibration;
   let good = "";
   if (cal && cal.distance_m) good = "Real heights in metres";
@@ -83,7 +84,7 @@ function applyPreset() {
     $("step").value = i.frames > 1200 ? 4 : i.frames > 600 ? 2 : 1;
     $("spf").value = "";
   }
-  const preview = (c && c.thumb_frame) || v.thumb_frame || Number($("start").value) || 0;
+  const preview = v.setup_frame ?? (Number($("start").value) || 0);
   $("scrub").value = preview;
   showFrame(preview);
   syncRoi();
@@ -213,6 +214,7 @@ $("run").onclick = async () => {
     end: $("end").value ? Number($("end").value) : null,
     step: Number($("step").value) || 1,
     seconds_per_frame: $("spf").value ? Number($("spf").value) : null,
+    overlay: $("overlay-full").checked ? "full" : "simple",
   };
   clearResults();
   setBusy(true, "Starting …");
@@ -310,6 +312,8 @@ function buildStory(s) {
 }
 
 function clearResults() {
+  charts.list = [];
+  $("charts").innerHTML = "";
   $("results").hidden = true;
   $("graphs").hidden = true;
   $("tab-result").disabled = true;
@@ -359,8 +363,213 @@ function showResults(job) {
     };
     plots.appendChild(fig);
   }
-  $("graphs").hidden = !f.plots.length;
+  $("graphs").hidden = false;
+  drawCharts(f.csv, s);
 }
+
+// ----------------------------------------------------------------- charts --
+const charts = { list: [], rows: [], fps: 30, step: 1 };
+
+function parseCsv(text) {
+  const [head, ...lines] = text.trim().split(/\r?\n/);
+  const cols = head.split(",");
+  return lines.map((l) => {
+    const v = l.split(","), o = {};
+    cols.forEach((c, i) => {
+      const raw = v[i] ?? "";
+      const n = Number(raw);
+      o[c] = raw === "" ? NaN : raw === "True" ? true : raw === "False" ? false : Number.isNaN(n) ? raw : n;
+    });
+    return o;
+  });
+}
+
+function rollingMedian(a, win = 9) {
+  const h = Math.floor(win / 2);
+  return a.map((v, i) => {
+    if (!has(v)) return NaN;
+    const w = a.slice(Math.max(0, i - h), i + h + 1).filter(has).sort((x, y) => x - y);
+    return w.length ? w[Math.floor(w.length / 2)] : NaN;
+  });
+}
+
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = 10 ** Math.floor(Math.log10(v)), m = v / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
+}
+
+async function drawCharts(csvUrl, s) {
+  const rows = parseCsv(await (await fetch(csvUrl)).text());
+  charts.rows = rows;
+  charts.fps = s.fps;
+  charts.step = s.frame_step;
+  const cal = !!s.metres_per_pixel;
+  const label = (r) => r.clock || clock(r.time_s);
+  const present = rows.map((r) => r.plume_present === true || s.detector === "none");
+  const defs = [];
+  if (cal) {
+    defs.push({ title: "Height of the cloud's top", unit: "m above crater", d: 0,
+      ys: rows.map((r) => r.plume_top_height_m_smooth), faint: rows.map((r) => r.plume_top_clipped === true),
+      faintLabel: "top out of view (real top is higher)" });
+    defs.push({ title: "How fast it drifted", unit: "m/s", d: 1, ys: rollingMedian(rows.map((r) => r.speed_m_s)) });
+  } else {
+    defs.push({ title: "How fast it moved on screen", unit: "px/step", d: 2, ys: rows.map((r) => r.median_mag_px_smooth) });
+    if (s.detector !== "none") {
+      defs.push({ title: "How much of the box is ash", unit: "%", d: 0, ys: rollingMedian(rows.map((r) => (has(r.ash_fraction) ? r.ash_fraction * 100 : NaN)), 9) });
+    } else {
+      defs.push({ title: "How much of the box is moving", unit: "%", d: 0, ys: rows.map((r) => r.active_fraction_smooth * 100) });
+    }
+  }
+  const box = $("charts");
+  box.innerHTML = "";
+  charts.list = defs.map((def) => {
+    const el = document.createElement("div");
+    el.className = "chart";
+    el.innerHTML = `<div class="chart-head"><div class="chart-title"></div><div class="chart-read"></div></div><svg></svg><div class="chart-key"></div>`;
+    el.querySelector(".chart-title").textContent = def.title;
+    box.appendChild(el);
+    const c = { el, def, present, labels: rows.map(label) };
+    const keys = [];
+    if (s.detector !== "none" && present.some((p) => !p)) keys.push('<span><i class="k-noash"></i>no ash cloud</span>');
+    if (def.faint && def.faint.some(Boolean)) keys.push(`<span><i class="k-faint"></i>${def.faintLabel}</span>`);
+    el.querySelector(".chart-key").innerHTML = keys.join("");
+    renderChart(c);
+    bindChart(c);
+    return c;
+  });
+}
+
+function geom(c) {
+  const svg = c.el.querySelector("svg");
+  const W = svg.clientWidth || 500, H = 170, L = 44, R = 8, T = 8, B = 22;
+  const n = c.def.ys.length;
+  const vals = c.def.ys.filter(has);
+  const ymax = niceMax(Math.max(...vals, 0) * 1.05);
+  return { svg, W, H, L, R, T, B, n, ymax,
+    x: (i) => L + (n > 1 ? (i / (n - 1)) * (W - L - R) : 0),
+    y: (v) => T + (1 - v / ymax) * (H - T - B) };
+}
+
+function renderChart(c) {
+  const g = geom(c), { svg, W, H, L, R, T, B, n, ymax } = g;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const parts = [];
+  // no-ash bands
+  let i = 0;
+  while (i < n) {
+    if (!c.present[i]) {
+      let j = i;
+      while (j + 1 < n && !c.present[j + 1]) j++;
+      parts.push(`<rect class="noash" x="${g.x(i)}" y="${T}" width="${Math.max(2, g.x(j) - g.x(i))}" height="${H - T - B}"/>`);
+      i = j + 1;
+    } else i++;
+  }
+  // grid + y labels
+  parts.push('<g class="grid">');
+  for (let k = 0; k <= 4; k++) {
+    const v = (ymax * k) / 4;
+    parts.push(`<line x1="${L}" x2="${W - R}" y1="${g.y(v)}" y2="${g.y(v)}"/>`);
+  }
+  parts.push('</g><g class="axis">');
+  for (let k = 0; k <= 4; k += 2) {
+    const v = (ymax * k) / 4;
+    parts.push(`<text x="${L - 6}" y="${g.y(v) + 3.5}" text-anchor="end">${num(v, v < 10 && v % 1 ? 1 : 0)}</text>`);
+  }
+  for (let k = 0; k < 5; k++) {
+    const idx = Math.round((k / 4) * (n - 1));
+    const anchor = k === 0 ? "start" : k === 4 ? "end" : "middle";
+    parts.push(`<text x="${g.x(idx)}" y="${H - 6}" text-anchor="${anchor}">${esc(c.labels[idx] || "")}</text>`);
+  }
+  parts.push("</g>");
+  // line segments (solid / faint)
+  const ys = c.def.ys, faint = c.def.faint || [];
+  let d = "", df = "";
+  for (let k = 0; k < n; k++) {
+    const ok = has(ys[k]);
+    const prevOk = k > 0 && has(ys[k - 1]);
+    const isF = !!faint[k];
+    const p = `${g.x(k).toFixed(1)},${g.y(ys[k]).toFixed(1)}`;
+    if (!ok) continue;
+    if (isF) df += (prevOk && faint[k - 1] ? "L" : "M") + p;
+    else d += (prevOk && !faint[k - 1] ? "L" : "M") + p;
+    if (prevOk && faint[k - 1] !== isF) { // connect the switch
+      const q = `${g.x(k - 1).toFixed(1)},${g.y(ys[k - 1]).toFixed(1)}`;
+      if (isF) df += `M${q}L${p}`; else d += `M${q}L${p}`;
+    }
+  }
+  parts.push(`<path class="line" d="${d}"/>`, `<path class="line faint" d="${df}"/>`);
+  parts.push(`<line class="playhead" y1="${T}" y2="${H - B}" x1="-10" x2="-10"/>`);
+  parts.push(`<line class="cursor" y1="${T}" y2="${H - B}" x1="-10" x2="-10" visibility="hidden"/>`);
+  parts.push(`<circle class="dot" r="4" cx="-10" cy="-10" visibility="hidden"/>`);
+  svg.innerHTML = parts.join("");
+  c.g = g;
+  setRead(c, null);
+}
+
+function setRead(c, k) {
+  const read = c.el.querySelector(".chart-read");
+  if (k === null) {
+    const vals = c.def.ys.filter(has);
+    read.innerHTML = vals.length ? `highest <b>${num(Math.max(...vals), c.def.d)}</b> ${esc(c.def.unit)}` : "no data";
+    return;
+  }
+  const v = c.def.ys[k];
+  read.innerHTML = `${esc(c.labels[k])} · ` + (has(v) ? `<b>${num(v, c.def.d)}</b> ${esc(c.def.unit)}` : (c.present[k] ? "no reading" : "no ash cloud"));
+}
+
+function indexAt(c, clientX) {
+  const r = c.g.svg.getBoundingClientRect();
+  const px = ((clientX - r.left) / r.width) * c.g.W;
+  const k = Math.round(((px - c.g.L) / (c.g.W - c.g.L - c.g.R)) * (c.g.n - 1));
+  return Math.max(0, Math.min(c.g.n - 1, k));
+}
+
+function bindChart(c) {
+  const svg = c.el.querySelector("svg");
+  svg.addEventListener("mousemove", (e) => {
+    const k = indexAt(c, e.clientX);
+    for (const o of charts.list) {
+      const x = o.g.x(k), v = o.def.ys[k];
+      const cur = o.g.svg.querySelector(".cursor"), dot = o.g.svg.querySelector(".dot");
+      cur.setAttribute("x1", x); cur.setAttribute("x2", x); cur.setAttribute("visibility", "visible");
+      if (has(v)) { dot.setAttribute("cx", x); dot.setAttribute("cy", o.g.y(v)); dot.setAttribute("visibility", "visible"); }
+      else dot.setAttribute("visibility", "hidden");
+      setRead(o, k);
+    }
+  });
+  svg.addEventListener("mouseleave", () => {
+    for (const o of charts.list) {
+      o.g.svg.querySelector(".cursor").setAttribute("visibility", "hidden");
+      o.g.svg.querySelector(".dot").setAttribute("visibility", "hidden");
+      setRead(o, null);
+    }
+  });
+  svg.addEventListener("click", (e) => {
+    const k = indexAt(c, e.clientX);
+    const vid = $("out-video");
+    if ($("tab-result").disabled) return;
+    showTab("result");
+    vid.currentTime = (k * charts.step) / charts.fps + 0.001;
+    vid.pause();
+    $("setup").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
+$("out-video").addEventListener("timeupdate", () => {
+  if (!charts.list.length) return;
+  const k = Math.min(charts.rows.length - 1, Math.round(($("out-video").currentTime * charts.fps) / charts.step));
+  for (const o of charts.list) {
+    const ph = o.g.svg.querySelector(".playhead");
+    ph.setAttribute("x1", o.g.x(k)); ph.setAttribute("x2", o.g.x(k));
+  }
+});
+
+let resizeTimer;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => charts.list.forEach((c) => { renderChart(c); }), 120);
+});
 
 $("lightbox").onclick = () => ($("lightbox").hidden = true);
 document.addEventListener("keydown", (e) => e.key === "Escape" && ($("lightbox").hidden = true));
