@@ -86,3 +86,12 @@ def test_cli_end_to_end(steady_video, tmp_path):
                      "--detector", "none", "--no-video", "--end", "60", "--out", out]) == 0
     assert os.path.exists(os.path.join(out, "measurements.csv"))
     assert cli_main(["analyze", str(tmp_path / "nope.mp4"), "--out", out]) == 2
+
+
+def test_get_frame_clamps_and_kymographs_empty_raises(steady_video, tmp_path):
+    from plumeflow import get_frame, kymographs
+    path, _ = steady_video
+    frame = get_frame(path, 999999)
+    assert frame.shape[:2] == (400, 640)
+    with pytest.raises(ValueError):
+        kymographs(path, DEFAULT_ROI, str(tmp_path), start_frame=100, end_frame=100)

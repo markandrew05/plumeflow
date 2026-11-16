@@ -49,6 +49,8 @@ def to_h264(src: str, dst: str) -> bool:
     out = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"avc1"), fps, (w, h))
     if not out.isOpened():
         cap.release()
+        if os.path.exists(tmp):
+            os.remove(tmp)
         return False
     while True:
         ok, frame = cap.read()
@@ -88,6 +90,7 @@ def load_samples() -> list:
             cv2.imwrite(thumb, img, [cv2.IMWRITE_JPEG_QUALITY, 82])
         s["play_url"] = f"/samples/{s['id']}.mp4"
         s["thumb_url"] = f"/samples/{s['id']}.jpg"
+        s["info"] = info_dict(s["path"])
     return [s for s in samples if not s.get("missing")]
 
 
@@ -195,14 +198,15 @@ class Handler(SimpleHTTPRequestHandler):
         size = os.path.getsize(path)
         start, end = 0, size - 1
         rng = self.headers.get("Range")
-        if rng and rng.startswith("bytes="):
+        if rng and rng.startswith("bytes=") and size > 0:
             a, _, b = rng[6:].partition("-")
             if a:
                 start = int(a)
                 end = int(b) if b else end
             else:
                 start = max(0, size - int(b))
-            end = min(end, size - 1)
+            start = max(0, min(start, size - 1))
+            end = max(start, min(end, size - 1))
             self.send_response(HTTPStatus.PARTIAL_CONTENT)
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         else:
@@ -237,14 +241,14 @@ class Handler(SimpleHTTPRequestHandler):
         q = parse_qs(u.query)
         try:
             if u.path == "/api/samples":
-                return self.send_json([{k: v for k, v in s.items() if k != "path"} | {"info": info_dict(s["path"])}
-                                       for s in SAMPLES])
+                return self.send_json([{k: v for k, v in s.items() if k != "path"} for s in SAMPLES])
             if u.path == "/api/frame":
                 path = video_path(q["video"][0])
                 i = int(q.get("i", ["0"])[0])
-                n = read_video_info(path, MAX_WIDTH).frame_count
-                img = get_frame(path, max(0, min(i, n - 1)), MAX_WIDTH)
+                img = get_frame(path, max(0, i), MAX_WIDTH)
                 ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                if not ok:
+                    raise ValueError("could not encode frame")
                 body = buf.tobytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")

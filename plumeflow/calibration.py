@@ -14,11 +14,20 @@ class Calibrator:
         self.cal = cal
         self.fps = fps
         self.frame_step = frame_step
+        self._ref_ts = (pd.Timestamp(cal.clock_ref_time)
+                        if (cal.clock_ref_frame is not None and cal.clock_ref_time) else None)
+        if self.has_space:
+            ang = math.degrees(math.atan2(cal.ref_height_m, cal.distance_m))
+            self._px_per_deg = (cal.horizon_y - cal.ref_y) / ang
+            self._m_per_px = cal.distance_m * math.tan(math.radians(1.0 / self._px_per_deg))
+        else:
+            self._px_per_deg = None
+            self._m_per_px = None
 
     # ---------------------------------------------------------------- time --
     @property
     def seconds_per_frame(self) -> float:
-        return self.cal.seconds_per_frame or 1.0 / self.fps
+        return self.cal.seconds_per_frame or 1.0 / (self.fps or 30.0)
 
     @property
     def is_real_time(self) -> bool:
@@ -29,11 +38,10 @@ class Calibrator:
         return self.seconds_per_frame * self.frame_step
 
     def clock(self, frame: int) -> Optional[pd.Timestamp]:
-        c = self.cal
-        if c.clock_ref_frame is None or not c.clock_ref_time:
+        if self._ref_ts is None:
             return None
-        return pd.Timestamp(c.clock_ref_time) + pd.Timedelta(
-            seconds=(frame - c.clock_ref_frame) * self.seconds_per_frame)
+        return self._ref_ts + pd.Timedelta(
+            seconds=(frame - self.cal.clock_ref_frame) * self.seconds_per_frame)
 
     # --------------------------------------------------------------- space --
     @property
@@ -43,6 +51,8 @@ class Calibrator:
 
     @property
     def px_per_degree(self) -> float:
+        if self._px_per_deg is not None:
+            return self._px_per_deg
         c = self.cal
         ang = math.degrees(math.atan2(c.ref_height_m, c.distance_m))
         return (c.horizon_y - c.ref_y) / ang
@@ -50,6 +60,8 @@ class Calibrator:
     @property
     def metres_per_pixel(self) -> float:
         """Scale at the plume distance (valid for motion across the line of sight)."""
+        if self._m_per_px is not None:
+            return self._m_per_px
         return self.cal.distance_m * math.tan(math.radians(1.0 / self.px_per_degree))
 
     def height_above_camera(self, y: float) -> float:

@@ -70,22 +70,27 @@ class PlumeTracker:
 
     def _init_region(self, ash: np.ndarray) -> np.ndarray:
         x0, y0, x1, y1 = np.round(self.init_box).astype(int)
-        n, lab, stats, _ = cv2.connectedComponentsWithStats(ash, 8)
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = max(x0, min(self.W, x1)), max(y0, min(self.H, y1))
         region = np.zeros(ash.shape, bool)
-        inbox = np.zeros(ash.shape, bool)
-        inbox[max(0, y0):y1, max(0, x0):x1] = True
-        for i in range(1, n):
-            part = (lab == i) & inbox
-            # seed from the part of each ash component that lies inside the box;
-            # the region then grows along connected ash by growth_px per step
-            if part.sum() >= self.cfg.min_fragment_px:
-                region |= part
+        if y1 <= y0 or x1 <= x0 or not ash[y0:y1, x0:x1].any():
+            return region
+        n, lab = cv2.connectedComponents(ash.astype(np.uint8, copy=False), 8)
+        sub = lab[y0:y1, x0:x1]
+        counts = np.bincount(sub.ravel(), minlength=n)
+        counts[0] = 0
+        # seed from the part of each ash component that lies inside the box;
+        # the region then grows along connected ash by growth_px per step
+        region[y0:y1, x0:x1] = (counts >= self.cfg.min_fragment_px)[sub]
         return region
 
-    def _predict(self, flow_full: Optional[np.ndarray]) -> np.ndarray:
+    def _predict(self, flow_full: Optional[np.ndarray],
+                 flow_origin: Tuple[int, int] = (0, 0)) -> np.ndarray:
         prev = self.region.astype(np.uint8)
         if flow_full is not None:
-            sel = self.region & ~np.isnan(flow_full[..., 0])
+            wx0, wy0 = flow_origin
+            fh, fw = flow_full.shape[:2]
+            sel = self.region[wy0:wy0 + fh, wx0:wx0 + fw] & ~np.isnan(flow_full[..., 0])
             if sel.sum() > 20:
                 dx = float(np.median(flow_full[..., 0][sel]))
                 dy = float(np.median(flow_full[..., 1][sel]))
@@ -93,50 +98,67 @@ class PlumeTracker:
                 prev = cv2.warpAffine(prev, M, (self.W, self.H), flags=cv2.INTER_NEAREST)
         return cv2.dilate(prev, self._grow_kernel) > 0
 
+    def _clean_stats(self, region: np.ndarray):
+        n, lab, stats, centroids = cv2.connectedComponentsWithStats(region.astype(np.uint8), 8)
+        if n <= 1:
+            return None
+        kept = np.nonzero(stats[1:, cv2.CC_STAT_AREA] >= self.cfg.min_fragment_px)[0] + 1
+        if not len(kept):
+            return None
+        ok = np.zeros(n, bool)
+        ok[kept] = True
+        clean = ok[lab]
+        areas = stats[kept, cv2.CC_STAT_AREA]
+        px = int(areas.sum())
+        mx0 = int(stats[kept, cv2.CC_STAT_LEFT].min())
+        my0 = int(stats[kept, cv2.CC_STAT_TOP].min())
+        mx1 = int((stats[kept, cv2.CC_STAT_LEFT] + stats[kept, cv2.CC_STAT_WIDTH]).max())
+        my1 = int((stats[kept, cv2.CC_STAT_TOP] + stats[kept, cv2.CC_STAT_HEIGHT]).max())
+        cx = float((areas * centroids[kept, 0]).sum() / px)
+        cy = float((areas * centroids[kept, 1]).sum() / px)
+        return clean, mx0, mx1, my0, my1, px, cx, cy
+
     def _clean(self, region: np.ndarray) -> np.ndarray:
-        n, lab, stats, _ = cv2.connectedComponentsWithStats(region.astype(np.uint8), 8)
-        keep = np.zeros(region.shape, bool)
-        for i in range(1, n):
-            if stats[i, cv2.CC_STAT_AREA] >= self.cfg.min_fragment_px:
-                keep |= lab == i
-        return keep
+        res = self._clean_stats(region)
+        return res[0] if res is not None else np.zeros(region.shape, bool)
 
     # ------------------------------------------------------------- update --
-    def update(self, ash_mask: np.ndarray, flow_full: Optional[np.ndarray] = None) -> TrackState:
-        """ash_mask: uint8/bool full-frame ash mask. flow_full: optional HxWx2
-        flow (NaN where not computed) used to carry the region forward."""
+    def update(self, ash_mask: np.ndarray, flow_full: Optional[np.ndarray] = None,
+               flow_origin: Tuple[int, int] = (0, 0)) -> TrackState:
+        """ash_mask: uint8/bool full-frame ash mask. flow_full: optional flow
+        patch (NaN where not computed) at `flow_origin` used to carry the region forward."""
         cfg = self.cfg
-        ash = (ash_mask > 0).astype(np.uint8)
-        cand = ash > 0
+        cand = ash_mask > 0
         if flow_full is not None:
+            wx0, wy0 = flow_origin
+            fh, fw = flow_full.shape[:2]
+            wy1, wx1 = wy0 + fh, wx0 + fw
             mag = np.hypot(flow_full[..., 0], flow_full[..., 1])
             # pixels much slower than the plume itself (terrain, slow clouds that
             # touch it) are not plume; pixels outside the flow window (NaN) are kept
             thr = cfg.min_motion
             if self.region is not None:
-                m = mag[self.region & ~np.isnan(mag)]
+                m = mag[self.region[wy0:wy1, wx0:wx1] & ~np.isnan(mag)]
                 if m.size > 20:
                     thr = max(thr, cfg.min_motion_fraction * float(np.median(m)))
             if thr > 0:
-                cand &= np.isnan(mag) | (mag > thr)
-        seed = self._init_region(cand.astype(np.uint8))
+                cand[wy0:wy1, wx0:wx1] &= np.isnan(mag) | (mag > thr)
         if self.region is None:
-            region = self._clean(seed)
+            res = self._clean_stats(self._init_region(cand.astype(np.uint8)))
         else:
-            region = self._predict(flow_full) & cand
+            region = self._predict(flow_full, flow_origin) & cand
             if cfg.reseed_from_source:
-                region |= seed      # new ash leaving the vent joins the plume
-            region = self._clean(region)
-        if region.sum() == 0:
+                region |= self._init_region(cand.astype(np.uint8))  # new ash leaving the vent joins the plume
+            res = self._clean_stats(region)
+        if res is None:
             self._lost += 1
             if self._lost >= cfg.lost_after:
                 self.region = None   # re-initialise from the box next time
             return TrackState(box=self.rect(), tracked=False)
+        region, mx0, mx1, my0, my1, region_px, cx_reg, cy_reg = res
         self._lost = 0
         self.region = region
 
-        ys, xs = np.nonzero(region)
-        mx0, mx1, my0, my1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
         pw, ph = (mx1 - mx0) * cfg.padding, (my1 - my0) * cfg.padding
         target = np.array([mx0 - pw, my0 - ph, mx1 + pw, my1 + ph], float)
         if cfg.reseed_from_source:   # the box always keeps the source (vent) area
@@ -159,6 +181,7 @@ class PlumeTracker:
         dx = max(0 - new[0], 0) - max(new[2] - self.W, 0)
         dy = max(0 - new[1], 0) - max(new[3] - self.H, 0)
         self.box = new + [dx, dy, dx, dy]
+        top_x = float(np.nonzero(region[my0, mx0:mx1])[0].mean() + mx0)
         return TrackState(box=self.rect(), tracked=True, top_y=float(my0), bottom_y=float(my1 - 1),
-                          centroid_x=float(xs.mean()), centroid_y=float(ys.mean()),
-                          region_px=int(region.sum()), top_x=float(xs[ys == my0].mean()))
+                          centroid_x=cx_reg, centroid_y=cy_reg,
+                          region_px=region_px, top_x=top_x)

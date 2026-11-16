@@ -16,10 +16,14 @@ import matplotlib.pyplot as plt  # noqa: E402
 from .flow import image_angle_deg  # noqa: E402
 
 
+_ANGLE_BGR = [
+    tuple(int(c) for c in cv2.cvtColor(np.uint8([[[h, 220, 255]]]), cv2.COLOR_HSV2BGR)[0, 0])
+    for h in range(180)
+]
+
+
 def _angle_to_bgr(deg: float):
-    hsv = np.uint8([[[int(deg / 2) % 180, 220, 255]]])
-    b, g, r = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0, 0]
-    return int(b), int(g), int(r)
+    return _ANGLE_BGR[int(deg / 2) % 180]
 
 
 def _draw_direction_arrows(img, box, stats, colour=(40, 40, 230), outline=(255, 255, 255)):
@@ -197,9 +201,10 @@ def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict
     # put the panel in the top corner farthest from the box
     px = 5 if (x + w / 2) > W / 2 else W - bw - 5
     py = 5
-    ov = img.copy()
-    cv2.rectangle(ov, (px, py), (px + bw, py + bh), (0, 0, 0), -1)
-    img = cv2.addWeighted(ov, 0.55, img, 0.45, 0)
+    px0, py0 = max(0, px), max(0, py)
+    px1, py1 = min(W, px + bw), min(H, py + bh)
+    if px1 > px0 and py1 > py0:
+        img[py0:py1, px0:px1] = (img[py0:py1, px0:px1] * 0.45).astype(np.uint8)
     for i, s in enumerate(lines):
         col = (80, 80, 255) if (not present and i == 1) else (255, 255, 255)
         cv2.putText(img, s, (px + pad, py + pad + lh * (i + 1) - 4), cv2.FONT_HERSHEY_SIMPLEX,

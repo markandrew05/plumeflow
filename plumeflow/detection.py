@@ -20,14 +20,19 @@ import numpy as np
 from .config import DetectionConfig, Rect
 
 
+_OPEN_K = np.ones((3, 3), np.uint8)
+_CLOSE_K = np.ones((5, 5), np.uint8)
+
+
 def _clean_mask(m: np.ndarray, min_px: int) -> np.ndarray:
-    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, _OPEN_K)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, _CLOSE_K)
     if min_px > 0:
         n, lab, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
-        small = np.where(stats[1:, cv2.CC_STAT_AREA] < min_px)[0] + 1
-        if len(small):
-            m[np.isin(lab, small)] = 0
+        if n > 1 and (stats[1:, cv2.CC_STAT_AREA] < min_px).any():
+            keep = np.zeros(n, np.uint8)
+            keep[1:] = np.where(stats[1:, cv2.CC_STAT_AREA] >= min_px, 255, 0)
+            m = keep[lab]
     return m
 
 
@@ -56,20 +61,20 @@ class HeuristicAshDetector(AshDetector):
 
     def probability(self, frame: np.ndarray) -> np.ndarray:
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        L = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32)
+        L_u8 = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)[..., 0]
         H, S, V = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-        b, r = frame[..., 0].astype(np.int16), frame[..., 2].astype(np.int16)
         grey = S < self.max_saturation
         vegetation = (H > 25) & (H < 95) & (S > 40)
-        sky = (b - r) > 50                      # clear or hazy blue sky
+        sky = cv2.subtract(frame[..., 0], frame[..., 2]) > 50  # clear or hazy blue sky
         cand = grey & ~vegetation & ~sky & (V > 40)
+        out = np.zeros(L_u8.shape, np.float32)
         if not cand.any():
-            return np.zeros(L.shape, np.float32)
-        bright = np.percentile(L[cand], 90)
+            return out
+        bright = float(np.percentile(L_u8[cand], 90))
         # soft score: 0 at bright-delta/2, 1 at bright-delta and darker
         lo, hi = bright - self.darkness_delta, bright - self.darkness_delta / 2
-        score = np.clip((hi - L) / max(hi - lo, 1e-3), 0, 1)
-        return (score * cand).astype(np.float32)
+        out[cand] = np.clip((hi - L_u8[cand].astype(np.float32)) / max(hi - lo, 1e-3), 0.0, 1.0)
+        return out
 
 
 class ColourModelAshDetector(AshDetector):
@@ -78,6 +83,7 @@ class ColourModelAshDetector(AshDetector):
         self.threshold = threshold
         self.min_component_px = min_component_px
         self.table: Optional[np.ndarray] = None
+        self._bin_lut = (np.arange(256, dtype=np.int32) * bins // 256).astype(np.uint8)
 
     @staticmethod
     def _lab(frame):
@@ -96,7 +102,7 @@ class ColourModelAshDetector(AshDetector):
             lab = self._lab(ash_frame)
             m = np.zeros(lab.shape[:2], np.uint8)
             x, y, w, h = ash_rect
-            m[y:y + h, x:x + w] = 255
+            m[max(0, y):max(0, y + h), max(0, x):max(0, x + w)] = 255
             if ignore is not None:
                 m[ignore > 0] = 0
             if m.sum() == 0:
@@ -121,7 +127,8 @@ class ColourModelAshDetector(AshDetector):
     def probability(self, frame: np.ndarray) -> np.ndarray:
         if self.table is None:
             raise RuntimeError("ColourModelAshDetector.fit() has not been called")
-        q = (self._lab(frame).astype(np.int32) * self.bins) // 256
+        lab = self._lab(frame)
+        q = (lab >> 4) if self.bins == 16 else cv2.LUT(lab, self._bin_lut)
         p = self.table[q[..., 0], q[..., 1], q[..., 2]]
         return cv2.GaussianBlur(p, (0, 0), 1.5)
 

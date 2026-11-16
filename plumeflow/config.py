@@ -153,6 +153,8 @@ class AnalysisConfig:
             return cls.from_dict(json.load(f))
 
     def validate(self) -> None:
+        if self.start_frame < 0:
+            raise ValueError("start_frame must be >= 0")
         if self.frame_step < 1:
             raise ValueError("frame_step must be >= 1")
         if self.end_frame is not None and self.end_frame <= self.start_frame:
@@ -166,6 +168,10 @@ class AnalysisConfig:
             raise ValueError("colour detection needs ash_sample_frame and ash_sample_rect")
         if self.detection.present_off_fraction > self.detection.present_on_fraction:
             raise ValueError("present_off_fraction must be <= present_on_fraction")
+        if self.calibration.seconds_per_frame is not None and self.calibration.seconds_per_frame <= 0:
+            raise ValueError("seconds_per_frame must be > 0")
+        if self.calibration.distance_m is not None and self.calibration.distance_m <= 0:
+            raise ValueError("distance_m must be > 0")
 
 
 def _from_dict(cls, d):
@@ -177,6 +183,8 @@ def _from_dict(cls, d):
         ftype = f.type if not isinstance(f.type, str) else _NESTED.get(f.name)
         if ftype is not None and is_dataclass(ftype) and isinstance(v, dict):
             v = _from_dict(ftype, v)
+        elif f.name == "roi" and v is None:
+            v = (0, 0, 0, 0)
         elif isinstance(v, list) and f.name in _TUPLES:
             v = tuple(v)
         elif f.name in ("ignore_regions", "extra_ash_samples"):

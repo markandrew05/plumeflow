@@ -15,8 +15,9 @@ import pandas as pd
 from .calibration import Calibrator
 from .config import AnalysisConfig, Rect
 from .detection import AlwaysPresent, PresenceGate, build_detector
-from .flow import (HIST_BINS, MAX_MODES, NAN_STATS, circular_mean_deg, histogram_modes, direction_jitter, farneback, image_angle_deg,
-                   phase_shift, summarise_flow, texture_strength, to_gray)
+from .flow import (HIST_BINS, MAX_MODES, NAN_STATS, circular_mean_deg, direction_histogram,
+                   direction_jitter, farneback, histogram_modes, phase_shift, summarise_flow,
+                   texture_strength, to_gray)
 from .tracking import PlumeTracker
 from .video import (VideoInfo, clamp_rect, get_frame, iter_frames, preview_with_grid,
                     read_video_info, rect_mask)
@@ -60,8 +61,12 @@ def _rolling_slope(t: np.ndarray, v: np.ndarray, win: int) -> np.ndarray:
         lo, hi = max(0, i - half), min(len(v), i + half + 1)
         tt, vv = t[lo:hi], v[lo:hi]
         ok = ~np.isnan(vv)
-        if ok.sum() >= 3 and np.ptp(tt[ok]) > 0:
-            out[i] = np.polyfit(tt[ok], vv[ok], 1)[0]
+        if ok.sum() >= 3:
+            tk, vk = tt[ok], vv[ok]
+            dt = tk - tk.mean()
+            denom = float((dt * dt).sum())
+            if denom > 0:
+                out[i] = float((dt * (vk - vk.mean())).sum() / denom)
     return out
 
 
@@ -172,9 +177,7 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
         state = None
         if tracker is not None:
             if present:
-                flow_full = np.full((H, W, 2), np.nan, np.float32)
-                flow_full[wy0:wy1, wx0:wx1] = flow_win
-                state = tracker.update(ash, flow_full)
+                state = tracker.update(ash, flow_win, (wx0, wy0))
             else:
                 tracker.reset()
         top_y, top_x = np.nan, np.nan
@@ -227,6 +230,8 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
                 row[f"dir{i}_speed_m_s"] = cal.speed_m_s(v) if not np.isnan(v) else np.nan
         else:
             row["speed_m_s"] = row["dx_m_s"] = row["up_m_s"] = np.nan
+            for i in range(1, MAX_MODES + 1):
+                row[f"dir{i}_speed_m_s"] = np.nan
         row["plume_top_height_m"] = cal.height_above_vent(top_y) if (cal.has_space and not np.isnan(top_y)) else np.nan
         rows.append(row)
 
@@ -267,9 +272,8 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
     with open(os.path.join(out_dir, "summary.json"), "w") as f:
         json.dump(result.summary, f, indent=2, default=str)
     cfg.save(os.path.join(out_dir, "config_used.json"))
-    first = get_frame(video_path, cfg.start_frame, cfg.max_width)
     cv2.imwrite(os.path.join(out_dir, "roi_preview.png"),
-                preview_with_grid(first, [roi] + ([ref_roi] if ref_roi else []) + ignore_regions))
+                preview_with_grid(prev, [roi] + ([ref_roi] if ref_roi else []) + ignore_regions))
     result.outputs.update(summary=os.path.join(out_dir, "summary.json"),
                           config=os.path.join(out_dir, "config_used.json"))
     log.info("done in %.1f s (%.1f steps/s)", elapsed, len(df) / max(elapsed, 1e-9))
@@ -283,9 +287,12 @@ def _postprocess(df: pd.DataFrame, cfg: AnalysisConfig, cal: Calibrator) -> pd.D
               "plume_top_height_m"]:
         df[c + "_smooth"] = df[c].rolling(win, center=True, min_periods=1).median()
         df.loc[df[c].isna(), c + "_smooth"] = np.nan
-    df["direction_deg_smooth"] = [
-        image_angle_deg(a, -b) if not (np.isnan(a) or np.isnan(b)) else np.nan
-        for a, b in zip(df["dx_px_smooth"], df["vertical_up_px_smooth"])]
+    dx_s = df["dx_px_smooth"].to_numpy()
+    up_s = df["vertical_up_px_smooth"].to_numpy()
+    valid = ~(np.isnan(dx_s) | np.isnan(up_s))
+    dir_s = np.full(len(df), np.nan)
+    dir_s[valid] = (np.degrees(np.arctan2(up_s[valid], dx_s[valid])) + 360.0) % 360.0
+    df["direction_deg_smooth"] = dir_s
     t = (df["real_time_s"] if cal.is_real_time else df["time_s"]).values.astype(float)
     free = ~df["plume_top_clipped"].astype(bool).values   # tops at the frame edge are not real tops
     top_free = np.where(free, df["plume_top_y_smooth"].values.astype(float), np.nan)
@@ -338,7 +345,6 @@ def summarise_directions(df: pd.DataFrame, run_hist: np.ndarray) -> dict:
         for i in range(1, MAX_MODES + 1):
             ok = m[f"dir{i}_deg"].notna()
             ang += list(m.loc[ok, f"dir{i}_deg"]); w += list(m.loc[ok, f"dir{i}_share"])
-        from .flow import direction_histogram
         modes = histogram_modes(direction_histogram(np.array(ang), np.array(w)), min_share=0.15)
         if len(modes) >= 2:
             out["direction_pattern"] = "several_at_once"

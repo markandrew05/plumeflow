@@ -55,6 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="plume-free frame(s) for the colour detector; repeatable")
     s.add_argument("--no-tracking", action="store_true")
     s.add_argument("--no-video", action="store_true")
+    s.add_argument("--looking-down", action="store_true", help="camera looks down on flat vent ground")
+    s.add_argument("--overlay", choices=["full", "simple"], help="video annotation style")
     s.add_argument("--seconds-per-frame", type=float, help="real seconds between frames (timelapse)")
 
     s = sub.add_parser("samples", help="export frames for manual labelling")
@@ -79,7 +81,7 @@ def config_from_args(a) -> AnalysisConfig:
     if a.roi: cfg.roi = _rect(a.roi)
     if a.ref_roi: cfg.reference_roi = _rect(a.ref_roi)
     if a.ignore: cfg.ignore_regions = [_rect(r) for r in a.ignore]
-    if a.step: cfg.frame_step = a.step
+    if a.step is not None: cfg.frame_step = a.step
     if a.start is not None: cfg.start_frame = a.start
     if a.end is not None: cfg.end_frame = a.end
     if a.detector: cfg.detection.method = a.detector
@@ -90,7 +92,9 @@ def config_from_args(a) -> AnalysisConfig:
     if a.background_frame: cfg.detection.background_frames = a.background_frame
     if a.no_tracking: cfg.tracking.enabled = False
     if a.no_video: cfg.write_video = False
-    if a.seconds_per_frame: cfg.calibration.seconds_per_frame = a.seconds_per_frame
+    if a.looking_down: cfg.looking_down = True
+    if a.overlay: cfg.overlay = a.overlay
+    if a.seconds_per_frame is not None: cfg.calibration.seconds_per_frame = a.seconds_per_frame
     return cfg
 
 

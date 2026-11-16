@@ -1,6 +1,7 @@
 """Dense optical flow and robust motion summaries."""
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 from typing import Optional
 
@@ -96,6 +97,12 @@ def direction_modes(flow: np.ndarray, sel: np.ndarray, min_share: float = 0.15,
     if not found:
         return [], hist, spread
     ys, xs = np.nonzero(sel)
+    if len(found) == 1:
+        dx, dy = float(np.median(fx)), float(np.median(fy))
+        modes = [{"deg": image_angle_deg(dx, dy), "share": 1.0,
+                  "speed_px": float(np.median(mag)),
+                  "cx": float(xs.mean()), "cy": float(ys.mean())}]
+        return modes, hist, spread
     owner = np.argmin(np.stack([_circ_dist(ang, c) for c, _ in found]), axis=0)
     modes = []
     for k in range(len(found)):
@@ -137,10 +144,15 @@ def texture_strength(gray: np.ndarray) -> np.ndarray:
     return np.hypot(gx, gy) / 8.0
 
 
+@lru_cache(maxsize=8)
+def _hanning(width: int, height: int) -> np.ndarray:
+    return cv2.createHanningWindow((width, height), cv2.CV_32F)
+
+
 def phase_shift(prev_gray: np.ndarray, gray: np.ndarray):
     """Global translation between two patches (camera-shake estimate)."""
     a, b = np.float32(prev_gray), np.float32(gray)
-    win = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)
+    win = _hanning(a.shape[1], a.shape[0])
     (dx, dy), resp = cv2.phaseCorrelate(a, b, win)
     return float(dx), float(dy), float(resp)
 
@@ -183,15 +195,17 @@ def summarise_flow(flow: np.ndarray, motion_threshold: float,
             break
     if sel is None:
         sel = valid
-    dx = float(np.median(fx[sel]))
-    dy = float(np.median(fy[sel]))
+    fx_s, fy_s, mag_s = fx[sel], fy[sel], mag[sel]
+    dx = float(np.median(fx_s))
+    dy = float(np.median(fy_s))
+    med_mag, p90_mag = np.quantile(mag_s, [0.5, 0.9])
     out = {
         "dx_px": dx, "dy_px": dy, "vertical_up_px": -dy,
-        "median_mag_px": float(np.median(mag[sel])), "mean_mag_px": float(np.mean(mag[sel])),
-        "p90_mag_px": float(np.percentile(mag[sel], 90)),
+        "median_mag_px": float(med_mag), "mean_mag_px": float(np.mean(mag_s)),
+        "p90_mag_px": float(p90_mag),
         "direction_deg": image_angle_deg(dx, dy),
         "active_fraction": float(moving.sum() / n_valid),
-        "pixels_used": int(sel.sum()), "pixel_source": source,
+        "pixels_used": int(mag_s.size), "pixel_source": source,
         "n_directions": 0, "direction_spread": np.nan,
         **{f"dir{i}_{k}": np.nan for i in range(1, MAX_MODES + 1) for k in ("deg", "share", "speed_px")},
         "_modes": [], "_hist": np.zeros(HIST_BINS),

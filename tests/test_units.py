@@ -27,12 +27,19 @@ def test_config_roundtrip(tmp_path):
     assert isinstance(back.roi, tuple) and isinstance(back.ignore_regions[0], tuple)
 
 
-@pytest.mark.parametrize("kw", [dict(frame_step=0), dict(start_frame=10, end_frame=5),
+@pytest.mark.parametrize("kw", [dict(frame_step=0), dict(start_frame=-1), dict(start_frame=10, end_frame=5),
                                 dict(detection=DetectionConfig(method="colour")),
-                                dict(detection=DetectionConfig(method="magic"))])
+                                dict(detection=DetectionConfig(method="magic")),
+                                dict(calibration=Calibration(seconds_per_frame=0)),
+                                dict(calibration=Calibration(distance_m=-5))])
 def test_config_validation_rejects_bad_values(kw):
     with pytest.raises(ValueError):
         AnalysisConfig(**kw).validate()
+
+
+def test_config_from_dict_null_roi():
+    cfg = AnalysisConfig.from_dict({"roi": None})
+    assert cfg.roi == (0, 0, 0, 0)
 
 
 # ------------------------------------------------------------------ angles --
@@ -299,3 +306,37 @@ def test_watcher_ignores_a_steady_or_jittery_front_and_resets_without_plume():
     assert w.approaching
     assert w.update(np.nan, False) == (pytest.approx(np.nan, nan_ok=True), False)
     assert not w.approaching
+
+
+def test_tracker_flow_origin_matches_full_flow():
+    H, W = 120, 120
+    tr_full = PlumeTracker((40, 60, 30, 30), (H, W), TrackingConfig(growth_px=3, padding=0.0))
+    tr_win = PlumeTracker((40, 60, 30, 30), (H, W), TrackingConfig(growth_px=3, padding=0.0))
+    wx0, wy0, wx1, wy1 = 20, 20, 100, 110
+    for k in range(10):
+        ash = np.zeros((H, W), np.uint8)
+        top = 70 - 2 * k
+        ash[top:85, 45:65] = 255
+        flow_full = np.full((H, W, 2), np.nan, np.float32)
+        flow_full[wy0:wy1, wx0:wx1] = 0.0
+        flow_full[top:85, 45:65, 1] = -2.0
+        s1 = tr_full.update(ash, flow_full)
+        s2 = tr_win.update(ash, flow_full[wy0:wy1, wx0:wx1], (wx0, wy0))
+        assert s1 == s2
+
+
+def test_calibrator_handles_zero_fps_and_cli_flags():
+    from plumeflow.cli import build_parser, config_from_args
+    cal = Calibrator(Calibration(), fps=0.0, frame_step=1)
+    assert cal.seconds_per_frame > 0
+    args = build_parser().parse_args(["analyze", "v.mp4", "--step", "0", "--looking-down", "--overlay", "simple"])
+    cfg = config_from_args(args)
+    assert cfg.frame_step == 0 and cfg.looking_down and cfg.overlay == "simple"
+    with pytest.raises(ValueError):
+        cfg.validate()
+
+
+def test_ash_front_negative_box_and_no_ash():
+    (a, _), (b, ash) = _surge_frames([150, 150])
+    y, region = ash_front(a, b, np.zeros_like(ash), (-10, -10, 20, 20))
+    assert math.isnan(y) and region is None

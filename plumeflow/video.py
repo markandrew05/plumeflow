@@ -48,14 +48,27 @@ def resize(frame: np.ndarray, info: VideoInfo) -> np.ndarray:
 
 def get_frame(path: str, index: int = 0, max_width: int = 960) -> np.ndarray:
     """One resized BGR frame (for previews / choosing ROIs / sampling colours)."""
-    info = read_video_info(path, max_width)
     cap = cv2.VideoCapture(path)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, index)
-    ok, frame = cap.read()
-    cap.release()
+    if not cap.isOpened():
+        raise FileNotFoundError(f"Cannot open video: {path}")
+    try:
+        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if w <= 0 or h <= 0:
+            raise ValueError(f"Video has invalid size: {path}")
+        target = max(0, min(index, n - 1)) if n > 0 else max(0, index)
+        if target > 0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, target)
+        ok, frame = cap.read()
+    finally:
+        cap.release()
     if not ok:
         raise ValueError(f"Could not read frame {index} of {path}")
-    return resize(frame, info)
+    scale = min(1.0, max_width / float(w)) if max_width else 1.0
+    if scale == 1.0:
+        return frame
+    return cv2.resize(frame, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
 
 
 def iter_frames(path: str, info: VideoInfo, start: int = 0, end: Optional[int] = None,
@@ -68,11 +81,13 @@ def iter_frames(path: str, info: VideoInfo, start: int = 0, end: Optional[int] =
     last = end if end is not None else info.frame_count
     try:
         while idx < last:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            if (idx - start) % step == 0:
+            if step == 1 or (idx - start) % step == 0:
+                ok, frame = cap.read()
+                if not ok:
+                    break
                 yield idx, resize(frame, info)
+            elif not cap.grab():
+                break
             idx += 1
     finally:
         cap.release()

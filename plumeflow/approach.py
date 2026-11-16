@@ -35,20 +35,25 @@ def ash_front(prev_gray: np.ndarray, gray: np.ndarray, ash: np.ndarray, box, ign
     """
     H, W = gray.shape
     h2, w2 = H // 2, W // 2
+    x, y = max(0, box[0] // 2), max(0, box[1] // 2)
+    w, h = max(1, box[2] // 2), max(1, box[3] // 2)
+    m_ash = cv2.resize((ash > 0).astype(np.uint8), (w2, h2), interpolation=cv2.INTER_NEAREST) > 0
+    if ignore is not None:
+        m_ash &= cv2.resize((ignore > 0).astype(np.uint8), (w2, h2), interpolation=cv2.INTER_NEAREST) == 0
+    if not cv2.morphologyEx(m_ash.astype(np.uint8), cv2.MORPH_CLOSE, _K)[y:y + h, x:x + w].any():
+        return np.nan, None
     a, b = cv2.resize(prev_gray, (w2, h2)), cv2.resize(gray, (w2, h2))
     f = cv2.calcOpticalFlowFarneback(a, b, None, 0.5, 3, 15, 3, 5, 1.2, 0)
     moving = np.hypot(f[..., 0], f[..., 1]) > motion_threshold / 2
-    m = (cv2.resize((ash > 0).astype(np.uint8), (w2, h2), interpolation=cv2.INTER_NEAREST) > 0) & moving
-    if ignore is not None:
-        m &= cv2.resize((ignore > 0).astype(np.uint8), (w2, h2), interpolation=cv2.INTER_NEAREST) == 0
-    m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, _K)
+    m = cv2.morphologyEx((m_ash & moving).astype(np.uint8), cv2.MORPH_CLOSE, _K)
     n, lab = cv2.connectedComponents(m)
-    x, y, w, h = (v // 2 for v in box)
-    ids = np.unique(lab[y:y + max(1, h), x:x + max(1, w)])
+    ids = np.unique(lab[y:y + h, x:x + w])
     ids = ids[ids != 0]
     if not len(ids):
         return np.nan, None
-    reg = np.isin(lab, ids)
+    keep = np.zeros(n, bool)
+    keep[ids] = True
+    reg = keep[lab]
     rows = reg.sum(1)
     ok = np.nonzero(rows >= 0.1 * rows.max())[0]
     front = float(ok.max() * 2 + 1)

@@ -84,7 +84,7 @@ dx/dy, speed, direction, plume top, calibrated values), `summary.json`, `config_
 .venv/bin/python validate_synthetic.py
 ```
 
-34 tests (units + end-to-end on synthetic videos with known truth). `validate_synthetic.py` results
+42 tests (units + end-to-end on synthetic videos with known truth). `validate_synthetic.py` results
 (`results_validation/validation_summary.csv`):
 
 | Run | Direction error (median) | Other |

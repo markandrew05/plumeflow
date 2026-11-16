@@ -51,6 +51,7 @@ CLIPS = {
             "frame_step": 2,
             "detection": {"method": "heuristic"},
             "tracking": {"anchor_bottom": True},
+            "looking_down": True,
         }),
 }
 

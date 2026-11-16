@@ -85,9 +85,9 @@ class DirectionTracker:
             idx = (ang // (360.0 / HIST_BINS)).astype(int) % HIST_BINS
             # per bin: speed weight, summed motion (x, y), speed-weighted
             # position (x, y), pixel count
-            for r, w in enumerate((mag, fx, fy, mag * (xs + origin[0]), mag * (ys + origin[1]),
-                                   np.ones_like(mag))):
+            for r, w in enumerate((mag, fx, fy, mag * (xs + origin[0]), mag * (ys + origin[1]))):
                 mem[r] = np.bincount(idx, weights=w, minlength=HIST_BINS)
+            mem[5] = np.bincount(idx, minlength=HIST_BINS)
         self._now = mem[0]
         a = 0.5 ** (1.0 / self.half_life)
         self._mem = mem if self._mem is None else a * self._mem + (1 - a) * mem

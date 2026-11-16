@@ -240,23 +240,30 @@ function setBusy(busy, msg) {
 }
 
 async function poll(jobId, videoId) {
-  const job = await (await fetch(`/api/jobs/${jobId}`)).json();
-  const pct = Math.round(job.progress * 100);
-  $("progress").firstElementChild.style.width = pct + "%";
-  if (job.status === "done") {
-    setBusy(false, "");
-    $("run").textContent = "Analyse again";
-    return showResults(job);
-  }
-  if (job.status === "error") {
+  try {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    const job = await res.json();
+    if (!res.ok) throw new Error(job.error || `HTTP ${res.status}`);
+    const pct = Math.round(job.progress * 100);
+    $("progress").firstElementChild.style.width = pct + "%";
+    if (job.status === "done") {
+      setBusy(false, "");
+      $("run").textContent = "Analyse again";
+      return showResults(job);
+    }
+    if (job.status === "error") {
+      $("run").textContent = "Analyse this video";
+      return setBusy(false, "Something went wrong: " + job.error);
+    }
+    const msg = job.status === "encoding" ? "Making the result video …"
+      : job.status === "queued" ? "Waiting …" : `Following the ash cloud … ${pct}%`;
+    $("status").textContent = msg;
+    $("busy-text").textContent = msg;
+    setTimeout(() => poll(jobId, videoId), 400);
+  } catch (err) {
     $("run").textContent = "Analyse this video";
-    return setBusy(false, "Something went wrong: " + job.error);
+    setBusy(false, "Something went wrong: " + err.message);
   }
-  const msg = job.status === "encoding" ? "Making the result video …"
-    : job.status === "queued" ? "Waiting …" : `Following the ash cloud … ${pct}%`;
-  $("status").textContent = msg;
-  $("busy-text").textContent = msg;
-  setTimeout(() => poll(jobId, videoId), 400);
 }
 
 // ---------------------------------------------------------------- results --
@@ -461,7 +468,7 @@ function geom(c) {
   const ymax = c.def.max || niceMax(Math.max(...vals, 0) * 1.05);
   return { svg, W, H, L, R, T, B, n, ymax,
     x: (i) => L + (n > 1 ? (i / (n - 1)) * (W - L - R) : 0),
-    y: (v) => T + (1 - Math.min(v, ymax) / ymax) * (H - T - B) };
+    y: (v) => T + (1 - Math.max(0, Math.min(v, ymax)) / ymax) * (H - T - B) };
 }
 
 function renderChart(c) {
@@ -557,7 +564,7 @@ function bindChart(c) {
 }
 
 $("out-video").addEventListener("timeupdate", () => {
-  if (!charts.list.length) return;
+  if (!charts.list.length || !charts.rows.length) return;
   const k = Math.min(charts.rows.length - 1, Math.round(($("out-video").currentTime * charts.fps) / charts.step));
   for (const o of charts.list) {
     const ph = o.g.svg.querySelector(".playhead");

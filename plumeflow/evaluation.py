@@ -120,17 +120,23 @@ def kymographs(path: str, roi: Rect, out_dir: str, start_frame: int = 0,
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
     vcols, hrows = [], []
     i, last = start_frame, end_frame or info.frame_count
-    while i < last:
-        ok, fr = cap.read()
-        if not ok:
-            break
-        if (i - start_frame) % every == 0:
-            g = cv2.cvtColor(resize(fr, info), cv2.COLOR_BGR2GRAY)
-            cx, cy = x + w // 2, y + h // 2
-            vcols.append(g[y:y + h, max(x, cx - w // 12):cx + w // 12 + 1].mean(axis=1))
-            hrows.append(g[max(y, cy - h // 12):cy + h // 12 + 1, x:x + w].mean(axis=0))
-        i += 1
-    cap.release()
+    try:
+        while i < last:
+            if every <= 1 or (i - start_frame) % every == 0:
+                ok, fr = cap.read()
+                if not ok:
+                    break
+                g = cv2.cvtColor(resize(fr, info), cv2.COLOR_BGR2GRAY)
+                cx, cy = x + w // 2, y + h // 2
+                vcols.append(g[y:y + h, max(x, cx - w // 12):cx + w // 12 + 1].mean(axis=1))
+                hrows.append(g[max(y, cy - h // 12):cy + h // 12 + 1, x:x + w].mean(axis=0))
+            elif not cap.grab():
+                break
+            i += 1
+    finally:
+        cap.release()
+    if not vcols:
+        raise ValueError("No frames in the requested range")
     os.makedirs(out_dir, exist_ok=True)
     kv = cv2.equalizeHist(np.uint8(np.array(vcols).T))
     kh = cv2.equalizeHist(np.uint8(np.array(hrows)))
