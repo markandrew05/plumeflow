@@ -20,6 +20,7 @@ from .flow import (HIST_BINS, MAX_MODES, NAN_STATS, circular_mean_deg, histogram
 from .tracking import PlumeTracker
 from .video import (VideoInfo, clamp_rect, get_frame, iter_frames, preview_with_grid,
                     read_video_info, rect_mask)
+from .directions import DirectionTracker
 from .visualize import annotate, make_plots
 
 log = logging.getLogger("plumeflow")
@@ -114,6 +115,7 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
     n_total = max(1, (end - cfg.start_frame) // cfg.frame_step)
     rows = []
     run_hist = np.zeros(HIST_BINS)
+    dtrack = DirectionTracker.for_step(cfg.frame_step)
     top_was_clipped = False
     t0 = time.perf_counter()
 
@@ -152,8 +154,18 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
                 texture_strength(_crop(prev_gray, box)), cfg.texture_threshold,
                 _crop(ash, box) if (ash is not None and d.stats_on_ash_only) else None,
                 valid)
+            # steady directions: replace the frame-by-frame ones with the
+            # tracked ones so arrows and dir* columns don't flicker
+            modes = dtrack.update(flow_box, stats["_sel"], (bx, by))
+            stats["_modes"] = [dict(m, cx=m["cx"] - bx, cy=m["cy"] - by) for m in modes]
+            stats["n_directions"] = len(modes)
+            for i in range(1, MAX_MODES + 1):
+                m = modes[i - 1] if i <= len(modes) else None
+                for key in ("deg", "share", "speed_px"):
+                    stats[f"dir{i}_{key}"] = m[key] if m else np.nan
         else:
             stats = dict(NAN_STATS)
+            dtrack.reset()
 
         state = None
         if tracker is not None:

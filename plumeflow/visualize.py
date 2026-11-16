@@ -28,11 +28,18 @@ def _draw_direction_arrows(img, box, stats, colour=(40, 40, 230), outline=(255, 
     x, y, w, h = box
     modes = stats.get("_modes") or []
     L = max(25.0, min(w, h) * 0.35)
+    if len(modes) == 1:
+        a = math.radians(modes[0]["deg"])
+        c = (x + w // 2, y + h // 2)
+        e = (int(c[0] + math.cos(a) * L), int(c[1] - math.sin(a) * L))
+        cv2.arrowedLine(img, c, e, outline, 7, cv2.LINE_AA, tipLength=0.3)
+        cv2.arrowedLine(img, c, e, colour, 4, cv2.LINE_AA, tipLength=0.3)
+        return True
     if len(modes) >= 2:
         for m in modes:
             a = math.radians(m["deg"])
             length = L * (0.55 + 0.6 * m["share"])
-            c = (int(x + m["cx"]), int(y + m["cy"]))
+            c = (int(x + np.clip(m["cx"], 0, w)), int(y + np.clip(m["cy"], 0, h)))
             e = (int(c[0] + math.cos(a) * length), int(c[1] - math.sin(a) * length))
             t = max(2, int(2 + 4 * m["share"]))
             cv2.arrowedLine(img, c, e, outline, t + 3, cv2.LINE_AA, tipLength=0.3)

@@ -195,6 +195,7 @@ def summarise_flow(flow: np.ndarray, motion_threshold: float,
         "n_directions": 0, "direction_spread": np.nan,
         **{f"dir{i}_{k}": np.nan for i in range(1, MAX_MODES + 1) for k in ("deg", "share", "speed_px")},
         "_modes": [], "_hist": np.zeros(HIST_BINS),
+        "_sel": sel if source != "all" else np.zeros(mag.shape, bool),
     }
     if source != "all":
         modes, hist, spread = direction_modes(flow, sel, min_px=max(25, min_px // 2))

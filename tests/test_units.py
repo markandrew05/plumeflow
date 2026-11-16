@@ -194,3 +194,59 @@ def test_calibration_reference_point_and_scale():
     assert cal.seconds_per_step == 1.0
     assert cal.speed_m_s(1.0) == pytest.approx(cal.metres_per_pixel)
     assert str(cal.clock(14)) == "2026-10-30 11:00:02"
+
+
+# ------------------------------------------------------ steady directions --
+from plumeflow.directions import DirectionTracker  # noqa: E402
+
+
+def _field(parts, h=60, w=60, noise=0.2, seed=0):
+    """Flow field split into vertical strips, one (dx, dy) per strip."""
+    rng = np.random.default_rng(seed)
+    f = np.zeros((h, w, 2), np.float32)
+    edges = np.linspace(0, w, len(parts) + 1).astype(int)
+    for (dx, dy), a, b in zip(parts, edges[:-1], edges[1:]):
+        f[:, a:b] = (dx, dy)
+    f += rng.normal(0, noise, f.shape).astype(np.float32)
+    return f, np.ones((h, w), bool)
+
+
+def test_tracker_ignores_one_step_flashes():
+    """A second direction that appears for single steps must not flicker in."""
+    tr = DirectionTracker.for_step(2)
+    counts = []
+    for k in range(40):
+        parts = [(0, -2)] * 3 + ([(2, 0)] if k % 7 == 3 else [(0, -2)])
+        counts.append(len(tr.update(*_field(parts, seed=k))))
+    assert counts[5:] == [1] * 35
+
+
+def test_tracker_keeps_two_real_directions_steady():
+    tr = DirectionTracker.for_step(2)
+    out = [tr.update(*_field([(-2, 0), (-2, 0), (0, -2)], seed=k)) for k in range(30)]
+    later = out[6:]
+    assert all(len(o) == 2 for o in later)
+    for o in later:
+        assert o[0]["deg"] == pytest.approx(180, abs=6) and o[1]["deg"] == pytest.approx(90, abs=6)
+        assert o[0]["share"] == pytest.approx(2 / 3, abs=0.08)
+    # left strip is on the left of the right strip
+    assert later[-1][0]["cx"] < later[-1][1]["cx"]
+
+
+def test_tracker_follows_a_change_without_a_ghost_arrow():
+    tr = DirectionTracker.for_step(2)
+    out = [tr.update(*_field([(2, -1)], seed=k)) for k in range(20)]
+    out += [tr.update(*_field([(-2, -1)], seed=100 + k)) for k in range(20)]
+    after = out[20:]
+    assert all(len(o) == 1 for o in after)            # never two arrows at the switch
+    assert after[3][0]["deg"] == pytest.approx(153, abs=15)   # turned within a few steps
+
+
+def test_tracker_holds_arrows_on_a_repeated_frame():
+    tr = DirectionTracker.for_step(2)
+    for k in range(10):
+        before = tr.update(*_field([(0, -2)], seed=k))
+    still = tr.update(np.zeros((60, 60, 2), np.float32), np.zeros((60, 60), bool))
+    assert len(still) == 1 and still[0]["deg"] == pytest.approx(before[0]["deg"])
+    tr.reset()
+    assert tr.update(np.zeros((60, 60, 2), np.float32), np.zeros((60, 60), bool)) == []

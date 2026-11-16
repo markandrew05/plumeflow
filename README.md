@@ -15,7 +15,7 @@ optical flow) and the height of its top, and writes an annotated video, graphs, 
 | Plume present? | share of the box that is ash **and moving**, with hysteresis; thresholds raised automatically above the false-alarm level measured on plume-free frames |
 | Tracking | plume region carried forward with optical flow, may grow only `growth_px` per step, re-seeded from the vent box, slow pixels (static clouds/terrain) released; box = padded region bounds, always keeps the vent |
 | Motion | Farnebäck flow; median over ash ∧ moving ∧ textured pixels; optional camera-shake compensation (phase correlation on a static reference region) |
-| Several directions | per step, the speed-weighted direction histogram of the plume pixels is split into up to 3 main directions (`dir1..3_deg/share/speed_px`, `n_directions`, `direction_spread`); the summary's `direction_pattern` says whether the plume moved one way, several ways at once (e.g. a rising column with ash spreading or falling back), or changed direction over time |
+| Several directions | per step, the speed-weighted direction histogram of the plume pixels is split into up to 3 main directions (`dir1..3_deg/share/speed_px`, `n_directions`, `direction_spread`); directions are followed over time (`plumeflow/directions.py`): a new one is shown only after it lasts a few steps and is still visible in the current step, and angles/positions are eased, so arrows don't flicker; the summary's `direction_pattern` says whether the plume moved one way, several ways at once (e.g. a rising column with ash spreading or falling back), or changed direction over time |
 | Plume top | highest pixel of the tracked region; flagged *clipped* (lower bound only) once it leaves the view |
 | Calibration | real seconds per frame (timelapse), wall clock from the camera timestamp, pixels → metres from camera distance + one reference point of known height |
 | Ignore zones | timestamps, logos, news captions are removed from detection and statistics |
@@ -83,7 +83,7 @@ dx/dy, speed, direction, plume top, calibrated values), `summary.json`, `config_
 .venv/bin/python validate_synthetic.py
 ```
 
-23 tests (units + end-to-end on synthetic videos with known truth). `validate_synthetic.py` results
+31 tests (units + end-to-end on synthetic videos with known truth). `validate_synthetic.py` results
 (`results_validation/validation_summary.csv`):
 
 | Run | Direction error (median) | Other |
