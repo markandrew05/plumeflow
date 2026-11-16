@@ -51,7 +51,6 @@ function selectVideo(v) {
   $("v-chips").innerHTML = chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("")
     + (good ? `<span class="chip good">${good}</span>` : "");
 
-  $("scrub").max = v.info.frames - 1;
   $("detector").querySelector('[value="colour"]').disabled = !(v.config && v.config.detection.method === "colour");
   applyPreset();
 }
@@ -85,7 +84,6 @@ function applyPreset() {
     $("spf").value = "";
   }
   const preview = v.setup_frame ?? (Number($("start").value) || 0);
-  $("scrub").value = preview;
   showFrame(preview);
   syncRoi();
   $("status").textContent = "";
@@ -93,13 +91,11 @@ function applyPreset() {
 
 let frameTimer;
 function showFrame(i) {
-  $("scrub-label").textContent = clock(i / state.video.info.fps);
   clearTimeout(frameTimer);
   frameTimer = setTimeout(() => {
     $("frame").src = `/api/frame?video=${encodeURIComponent(state.video.id)}&i=${i}`;
   }, 60);
 }
-$("scrub").oninput = (e) => showFrame(e.target.value);
 $("frame").onload = drawBox;
 
 // ------------------------------------------------------------------- tabs --

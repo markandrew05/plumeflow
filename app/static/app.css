@@ -111,9 +111,6 @@ a:hover { text-decoration: underline; }
   position: absolute; bottom: 100%; left: -2px; font-size: 11px; line-height: 18px; padding: 0 6px;
   background: var(--accent); color: #fff; white-space: nowrap; border-radius: 3px 3px 0 0;
 }
-.scrub { display: flex; gap: 12px; align-items: center; padding: 10px 4px 2px; }
-.scrub input { flex: 1; accent-color: var(--accent); margin: 0; }
-.scrub span { color: var(--muted); min-width: 34px; text-align: right; }
 
 #pane-result video { width: 100%; display: block; background: #111; border-radius: 6px; }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 10px 4px 2px; margin: 0; color: var(--muted); }
