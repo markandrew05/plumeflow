@@ -22,6 +22,33 @@ def _angle_to_bgr(deg: float):
     return int(b), int(g), int(r)
 
 
+def _draw_direction_arrows(img, box, stats, colour=(40, 40, 230), outline=(255, 255, 255)):
+    """One arrow per main direction (several when the ash moves several ways);
+    returns True if anything was drawn."""
+    x, y, w, h = box
+    modes = stats.get("_modes") or []
+    L = max(25.0, min(w, h) * 0.35)
+    if len(modes) >= 2:
+        for m in modes:
+            a = math.radians(m["deg"])
+            length = L * (0.55 + 0.6 * m["share"])
+            c = (int(x + m["cx"]), int(y + m["cy"]))
+            e = (int(c[0] + math.cos(a) * length), int(c[1] - math.sin(a) * length))
+            t = max(2, int(2 + 4 * m["share"]))
+            cv2.arrowedLine(img, c, e, outline, t + 3, cv2.LINE_AA, tipLength=0.3)
+            cv2.arrowedLine(img, c, e, colour, t, cv2.LINE_AA, tipLength=0.3)
+        return True
+    dx, dy = stats.get("dx_px"), stats.get("dy_px")
+    if dx is None or np.isnan(dx) or math.hypot(dx, dy) <= 1e-6:
+        return False
+    n = math.hypot(dx, dy)
+    c = (x + w // 2, y + h // 2)
+    e = (int(c[0] + dx / n * L), int(c[1] + dy / n * L))
+    cv2.arrowedLine(img, c, e, outline, 7, cv2.LINE_AA, tipLength=0.3)
+    cv2.arrowedLine(img, c, e, colour, 4, cv2.LINE_AA, tipLength=0.3)
+    return True
+
+
 def _label(img, text, org, scale=0.5, fg=(255, 255, 255), bg=(0, 0, 0)):
     """Text on a solid rounded-ish background; org = top-left corner."""
     (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
@@ -44,14 +71,7 @@ def _annotate_simple(frame, box, stats, row, ash_mask=None):
     colour = (60, 200, 70) if present else (170, 170, 170)
     cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
     if present:
-        dx, dy = stats.get("dx_px"), stats.get("dy_px")
-        if dx is not None and not np.isnan(dx) and math.hypot(dx, dy) > 1e-6:
-            n = math.hypot(dx, dy)
-            L = max(25.0, min(w, h) * 0.35)
-            c = (x + w // 2, y + h // 2)
-            e = (int(c[0] + dx / n * L), int(c[1] + dy / n * L))
-            cv2.arrowedLine(img, c, e, (255, 255, 255), 7, cv2.LINE_AA, tipLength=0.3)
-            cv2.arrowedLine(img, c, e, (40, 40, 230), 4, cv2.LINE_AA, tipLength=0.3)
+        _draw_direction_arrows(img, box, stats)
     # labels: time, state, speed / height
     t = row.get("clock") or f"{int(row['time_s'] // 60)}:{int(row['time_s'] % 60):02d}"
     lines = [t]
@@ -64,6 +84,8 @@ def _annotate_simple(frame, box, stats, row, ash_mask=None):
         hm = row.get("plume_top_height_m", np.nan)
         if hm is not None and not np.isnan(hm):
             lines.append(("Top above " if row.get("plume_top_clipped") else "Top ") + f"{hm:,.0f} m")
+        if len(stats.get("_modes") or []) >= 2:
+            lines.append(f"Moving {len(stats['_modes'])} ways")
         if len(lines) == 1:
             lines.append("Ash cloud")
     px = 8 if (x + w / 2) > W / 2 else W - 8 - max(cv2.getTextSize(s, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0][0] + 12 for s in lines)
@@ -109,14 +131,7 @@ def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict
                 p1 = (int(p0[0] + fx * arrow_scale), int(p0[1] + fy * arrow_scale))
                 cv2.arrowedLine(img, p0, p1, _angle_to_bgr(image_angle_deg(fx, fy)), 1,
                                 cv2.LINE_AA, tipLength=0.3)
-        dx, dy = stats.get("dx_px"), stats.get("dy_px")
-        if dx is not None and not np.isnan(dx) and math.hypot(dx, dy) > 1e-6:
-            n = math.hypot(dx, dy)
-            L = max(25.0, min(w, h) * 0.35)
-            c = (x + w // 2, y + h // 2)
-            e = (int(c[0] + dx / n * L), int(c[1] + dy / n * L))
-            cv2.arrowedLine(img, c, e, (0, 0, 0), 6, cv2.LINE_AA, tipLength=0.25)
-            cv2.arrowedLine(img, c, e, (0, 0, 255), 3, cv2.LINE_AA, tipLength=0.25)
+        _draw_direction_arrows(img, box, stats, colour=(0, 0, 255), outline=(0, 0, 0))
         top = row.get("plume_top_y")
         if top is not None and not np.isnan(top):
             cv2.line(img, (x, int(top)), (x + w, int(top)), (255, 255, 0), 1, cv2.LINE_AA)
@@ -131,6 +146,9 @@ def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict
         lines += [f"dx = {stats['dx_px']:+.2f}  up = {stats['vertical_up_px']:+.2f} {unit}",
                   f"|v| median = {stats['median_mag_px']:.2f} {unit}",
                   f"direction = {stats['direction_deg']:5.1f} deg (90 = up)",
+                  *([("directions: " + ", ".join(f"{m['deg']:.0f} deg {100 * m['share']:.0f}%"
+                                                for m in stats["_modes"]))]
+                    if len(stats.get("_modes") or []) >= 2 else []),
                   f"ash in box = {100 * row.get('ash_fraction', 1):.0f}%"]
         if not np.isnan(row.get("speed_m_s", np.nan)):
             lines.append(f"speed approx. {row['speed_m_s']:.1f} m/s (calibrated)")

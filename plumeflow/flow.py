@@ -9,11 +9,108 @@ import numpy as np
 
 from .config import FarnebackParams
 
+MAX_MODES = 3
 NAN_STATS = {
     "dx_px": np.nan, "dy_px": np.nan, "vertical_up_px": np.nan, "median_mag_px": np.nan,
     "mean_mag_px": np.nan, "p90_mag_px": np.nan, "direction_deg": np.nan,
     "active_fraction": np.nan, "pixels_used": 0, "pixel_source": "none",
+    "n_directions": 0, "direction_spread": np.nan,
+    **{f"dir{i}_{k}": np.nan for i in range(1, MAX_MODES + 1) for k in ("deg", "share", "speed_px")},
 }
+
+HIST_BINS = 36  # 10-degree direction bins
+
+
+def direction_histogram(angles_deg: np.ndarray, weights: np.ndarray, bins: int = HIST_BINS) -> np.ndarray:
+    idx = (np.asarray(angles_deg) // (360.0 / bins)).astype(int) % bins
+    return np.bincount(idx, weights=weights, minlength=bins).astype(float)
+
+
+def _circ_dist(a, b):
+    return np.abs((np.asarray(a, float) - b + 180.0) % 360.0 - 180.0)
+
+
+def histogram_modes(hist: np.ndarray, min_share: float = 0.15, min_sep_deg: float = 60.0,
+                    max_modes: int = MAX_MODES):
+    """Main directions in a circular direction histogram.
+
+    Returns [(centre_deg, share), ...] sorted by share. The histogram is
+    smoothed, its local maxima are taken from the highest down (each at least
+    `min_sep_deg` from the ones already kept), every bin is assigned to the
+    nearest kept peak, and peaks holding less than `min_share` of the total
+    are dropped (their mass goes to the remaining peaks).
+    """
+    hist = np.asarray(hist, float)
+    total = hist.sum()
+    if not total > 0:
+        return []
+    n = len(hist)
+    width = 360.0 / n
+    kernel = np.array([1, 2, 3, 2, 1], float)
+    smooth = sum(k * np.roll(hist, s) for k, s in zip(kernel, range(-2, 3))) / kernel.sum()
+    centres = (np.arange(n) + 0.5) * width
+    is_peak = (smooth >= np.roll(smooth, 1)) & (smooth > np.roll(smooth, -1)) & (smooth > 0)
+    order = [int(i) for i in np.argsort(-smooth) if is_peak[i]]
+    peaks = []
+    for i in order:
+        if all(_circ_dist(centres[i], centres[j]) >= min_sep_deg for j in peaks):
+            peaks.append(i)
+    while peaks:
+        owner = np.argmin(np.stack([_circ_dist(centres, centres[p]) for p in peaks]), axis=0)
+        shares = np.array([hist[owner == k].sum() / total for k in range(len(peaks))])
+        weak = int(np.argmin(shares))
+        if shares[weak] >= min_share or len(peaks) == 1:
+            break
+        peaks.pop(weak)
+    out = []
+    for k, p in enumerate(peaks):
+        m = owner == k
+        # refine the centre: circular mean of the bins this peak owns
+        a = np.radians(centres[m])
+        c = (math.degrees(math.atan2((hist[m] * np.sin(a)).sum(), (hist[m] * np.cos(a)).sum())) + 360) % 360
+        out.append((c, float(shares[k])))
+    out.sort(key=lambda t: -t[1])
+    return out[:max_modes]
+
+
+def direction_modes(flow: np.ndarray, sel: np.ndarray, min_share: float = 0.15,
+                    min_sep_deg: float = 60.0, min_px: int = 25):
+    """Split the selected flow pixels into up to MAX_MODES main directions.
+
+    Returns (modes, hist, spread):
+      modes  - list of dicts {deg, share, speed_px, cx, cy}; share is the
+               speed-weighted fraction of pixels, (cx, cy) their centroid in
+               patch coordinates
+      hist   - speed-weighted 10-degree direction histogram (for run totals)
+      spread - 1 - mean resultant length: 0 = all one way, 1 = every way
+    """
+    fx, fy = flow[..., 0][sel], flow[..., 1][sel]
+    if fx.size < min_px:
+        return [], np.zeros(HIST_BINS), np.nan
+    mag = np.hypot(fx, fy)
+    ang = (np.degrees(np.arctan2(-fy, fx)) + 360.0) % 360.0
+    hist = direction_histogram(ang, mag)
+    w = mag.sum()
+    spread = float(1.0 - math.hypot(fx.sum(), fy.sum()) / w) if w > 0 else np.nan
+    found = histogram_modes(hist, min_share, min_sep_deg)
+    if not found:
+        return [], hist, spread
+    ys, xs = np.nonzero(sel)
+    owner = np.argmin(np.stack([_circ_dist(ang, c) for c, _ in found]), axis=0)
+    modes = []
+    for k in range(len(found)):
+        m = owner == k
+        if m.sum() < min_px:
+            continue
+        dx, dy = float(np.median(fx[m])), float(np.median(fy[m]))
+        modes.append({"deg": image_angle_deg(dx, dy), "share": float(mag[m].sum() / w),
+                      "speed_px": float(np.median(mag[m])),
+                      "cx": float(xs[m].mean()), "cy": float(ys[m].mean())})
+    tot = sum(m["share"] for m in modes) or 1.0
+    for m in modes:
+        m["share"] /= tot
+    modes.sort(key=lambda m: -m["share"])
+    return modes, hist, spread
 
 
 def to_gray(frame: np.ndarray, blur: int) -> np.ndarray:
@@ -88,14 +185,23 @@ def summarise_flow(flow: np.ndarray, motion_threshold: float,
         sel = valid
     dx = float(np.median(fx[sel]))
     dy = float(np.median(fy[sel]))
-    return {
+    out = {
         "dx_px": dx, "dy_px": dy, "vertical_up_px": -dy,
         "median_mag_px": float(np.median(mag[sel])), "mean_mag_px": float(np.mean(mag[sel])),
         "p90_mag_px": float(np.percentile(mag[sel], 90)),
         "direction_deg": image_angle_deg(dx, dy),
         "active_fraction": float(moving.sum() / n_valid),
         "pixels_used": int(sel.sum()), "pixel_source": source,
+        "n_directions": 0, "direction_spread": np.nan,
+        **{f"dir{i}_{k}": np.nan for i in range(1, MAX_MODES + 1) for k in ("deg", "share", "speed_px")},
+        "_modes": [], "_hist": np.zeros(HIST_BINS),
     }
+    if source != "all":
+        modes, hist, spread = direction_modes(flow, sel, min_px=max(25, min_px // 2))
+        out.update(n_directions=len(modes), direction_spread=spread, _modes=modes, _hist=hist)
+        for i, m in enumerate(modes, 1):
+            out.update({f"dir{i}_deg": m["deg"], f"dir{i}_share": m["share"], f"dir{i}_speed_px": m["speed_px"]})
+    return out
 
 
 def circular_mean_deg(angles_deg, weights=None) -> float:

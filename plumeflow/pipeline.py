@@ -15,7 +15,7 @@ import pandas as pd
 from .calibration import Calibrator
 from .config import AnalysisConfig, Rect
 from .detection import AlwaysPresent, PresenceGate, build_detector
-from .flow import (NAN_STATS, circular_mean_deg, direction_jitter, farneback, image_angle_deg,
+from .flow import (HIST_BINS, MAX_MODES, NAN_STATS, circular_mean_deg, histogram_modes, direction_jitter, farneback, image_angle_deg,
                    phase_shift, summarise_flow, texture_strength, to_gray)
 from .tracking import PlumeTracker
 from .video import (VideoInfo, clamp_rect, get_frame, iter_frames, preview_with_grid,
@@ -113,6 +113,7 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
     pad = cfg.flow.winsize * 2
     n_total = max(1, (end - cfg.start_frame) // cfg.frame_step)
     rows = []
+    run_hist = np.zeros(HIST_BINS)
     top_was_clipped = False
     t0 = time.perf_counter()
 
@@ -191,12 +192,19 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
             "plume_present": bool(present), "ash_fraction": round(ash_fraction, 4),
             "box_x": bx, "box_y": by, "box_w": bw, "box_h": bh,
             "tracked": bool(state.tracked) if state is not None else False,
-            "plume_top_y": top_y, "plume_top_clipped": top_clipped, **stats, "camera_dx_px": cam_dx, "camera_dy_px": cam_dy,
+            "plume_top_y": top_y, "plume_top_clipped": top_clipped,
+            **{k: v for k, v in stats.items() if not k.startswith("_")},
+            "camera_dx_px": cam_dx, "camera_dy_px": cam_dy,
         }
+        if present and "_hist" in stats:
+            run_hist += stats["_hist"]
         if cal.has_space and present:
             row["speed_m_s"] = cal.speed_m_s(stats["median_mag_px"])
             row["dx_m_s"] = cal.speed_m_s(stats["dx_px"])
             row["up_m_s"] = cal.speed_m_s(stats["vertical_up_px"])
+            for i in range(1, MAX_MODES + 1):
+                v = stats.get(f"dir{i}_speed_px", np.nan)
+                row[f"dir{i}_speed_m_s"] = cal.speed_m_s(v) if not np.isnan(v) else np.nan
         else:
             row["speed_m_s"] = row["dx_m_s"] = row["up_m_s"] = np.nan
         row["plume_top_height_m"] = cal.height_above_vent(top_y) if (cal.has_space and not np.isnan(top_y)) else np.nan
@@ -225,6 +233,7 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
 
     result = AnalysisResult(info=info, config=cfg, table=df, summary={}, processing_time_s=elapsed)
     result.summary = summarise(result, cal)
+    result.summary.update(summarise_directions(result.table, run_hist))
     result.summary["presence_thresholds"] = {"on": round(on_f, 4), "off": round(min(off_f, on_f), 4),
                                              "baseline": None if baseline is None else round(baseline, 4)}
     result.outputs["csv"] = csv_path
@@ -264,6 +273,72 @@ def _postprocess(df: pd.DataFrame, cfg: AnalysisConfig, cal: Calibrator) -> pd.D
     else:
         df["top_rise_m_s"] = np.nan
     return df
+
+
+MULTI_AT_ONCE_PERCENT = 25.0   # several directions in at least this share of plume steps
+
+
+def _label_time(row) -> str:
+    c = row.get("clock")
+    if isinstance(c, str) and c:
+        return c
+    t = float(row["time_s"])
+    return f"{int(t // 60)}:{int(t % 60):02d}"
+
+
+def summarise_directions(df: pd.DataFrame, run_hist: np.ndarray) -> dict:
+    """Describe how the plume's direction behaves.
+
+    direction_pattern:
+      "single"            - one main direction
+      "several_at_once"   - at many moments the ash moves several ways at the
+                            same time (e.g. a rising column with ash spreading
+                            sideways); directions = typical set at such moments
+      "changed_over_time" - one direction at a time, but it changed during the
+                            video; directions are listed in time order with the
+                            moment each became the main one
+    """
+    p = df[df["plume_present"]] if "plume_present" in df else df.iloc[0:0]
+    out = {"direction_pattern": "single", "directions": [], "multi_direction_percent": None,
+           "median_direction_spread": None}
+    if not len(p) or "n_directions" not in p:
+        return out
+    multi = float((p["n_directions"] >= 2).mean()) * 100
+    sp = p["direction_spread"].dropna()
+    out["multi_direction_percent"] = round(multi, 1)
+    out["median_direction_spread"] = round(float(sp.median()), 3) if len(sp) else None
+
+    if multi >= MULTI_AT_ONCE_PERCENT:
+        # directions that occur together: histogram of the per-step modes
+        m = p[p["n_directions"] >= 2]
+        ang, w = [], []
+        for i in range(1, MAX_MODES + 1):
+            ok = m[f"dir{i}_deg"].notna()
+            ang += list(m.loc[ok, f"dir{i}_deg"]); w += list(m.loc[ok, f"dir{i}_share"])
+        from .flow import direction_histogram
+        modes = histogram_modes(direction_histogram(np.array(ang), np.array(w)), min_share=0.15)
+        if len(modes) >= 2:
+            out["direction_pattern"] = "several_at_once"
+            out["directions"] = [{"deg": round(d, 1), "share": round(sh, 3)} for d, sh in modes]
+            return out
+
+    modes = histogram_modes(run_hist, min_share=0.15, min_sep_deg=60.0)
+    dirs = []
+    for d, sh in modes:
+        near = p[(np.abs((p["direction_deg"] - d + 180) % 360 - 180) < 30)]
+        entry = {"deg": round(d, 1), "share": round(sh, 3)}
+        if len(near):
+            first = near.iloc[max(0, int(0.1 * len(near)) - 1)]   # robust "from" moment
+            entry.update(from_frame=int(first["frame"]), from_label=_label_time(first),
+                         order=float(near["frame"].median()))
+        dirs.append(entry)
+    if len(dirs) >= 2 and all("order" in d for d in dirs):
+        dirs.sort(key=lambda d: d["order"])
+        out["direction_pattern"] = "changed_over_time"
+    for d in dirs:
+        d.pop("order", None)
+    out["directions"] = dirs
+    return out
 
 
 def summarise(res: AnalysisResult, cal: Optional[Calibrator] = None) -> dict:

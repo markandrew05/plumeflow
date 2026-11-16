@@ -215,3 +215,10 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 .download { border-top: 1px solid var(--line); padding-top: 10px; }
 .graphs { margin-top: 28px; }
 .tabs { margin-bottom: 10px; }
+
+/* ---------------------------------------------------------------- several directions */
+.tile.wide { grid-column: span 2; }
+.tile.wide .v { flex-wrap: wrap; gap: 4px 12px; font-size: 16px; }
+.dirpart { display: inline-flex; align-items: center; gap: 5px; }
+.pct { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: -6px; }
+.then { font-size: 12px; font-weight: 500; color: var(--muted); }

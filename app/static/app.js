@@ -269,8 +269,8 @@ function arrowSvg(deg) {
     <path d="M3 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-function tile(k, v, sub = "", unit = "") {
-  return `<div class="tile"><div class="k">${k}</div><div class="v">${v}${unit ? ` <span class="u">${unit}</span>` : ""}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
+function tile(k, v, sub = "", unit = "", cls = "") {
+  return `<div class="tile ${cls}"><div class="k">${k}</div><div class="v">${v}${unit ? ` <span class="u">${unit}</span>` : ""}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
 }
 
 const screenSpeed = (s) => (has(s.median_magnitude_px_per_step) && s.seconds_per_step
@@ -279,9 +279,21 @@ const screenSpeed = (s) => (has(s.median_magnitude_px_per_step) && s.seconds_per
 function buildTiles(s) {
   const cal = !!s.metres_per_pixel;
   const out = [];
-  out.push(has(s.mean_direction_deg)
-    ? tile("Moving", `${arrowSvg(s.mean_direction_deg)}${DIRS[dirIndex(s.mean_direction_deg)]}`, steadiness(s.direction_jitter_deg))
-    : tile("Moving", "—"));
+  const dirs = s.directions || [];
+  const part = (d) => `<span class="dirpart">${arrowSvg(d.deg)}${DIRS[dirIndex(d.deg)]}</span>`;
+  if (s.direction_pattern === "several_at_once" && dirs.length >= 2) {
+    out.push(tile("Moving several ways at once",
+      dirs.map((d) => `${part(d)}<span class="pct">${num(d.share * 100)}%</span>`).join(""),
+      `two or more directions at the same time, ${num(s.multi_direction_percent)}% of the time`, "", "wide"));
+  } else if (s.direction_pattern === "changed_over_time" && dirs.length >= 2) {
+    out.push(tile("Direction changed",
+      dirs.map(part).join('<span class="then">then</span>'),
+      dirs.slice(1).map((d) => `${DIRS[dirIndex(d.deg)].toLowerCase()} from ${esc(d.from_label || "?")}`).join(", "), "", "wide"));
+  } else {
+    out.push(has(s.mean_direction_deg)
+      ? tile("Moving", `${arrowSvg(s.mean_direction_deg)}${DIRS[dirIndex(s.mean_direction_deg)]}`, steadiness(s.direction_jitter_deg))
+      : tile("Moving", "—"));
+  }
   if (cal && has(s.median_speed_m_s)) out.push(tile("Drift speed", num(s.median_speed_m_s), `${num(s.median_speed_m_s * 3.6)} km/h`, "m/s"));
   else if (has(screenSpeed(s))) out.push(tile("Speed on screen", num(screenSpeed(s)), "pixels per second", "px/s"));
   if (cal && has(s.max_plume_top_m_above_vent)) {
@@ -301,7 +313,19 @@ function buildStory(s) {
     return "No ash cloud was found. Try moving the box right over the crater, or start at a moment when ash is coming out.";
   }
   const parts = [];
-  if (has(s.mean_direction_deg)) parts.push(`The ash moved <b>${DIR_LONG[dirIndex(s.mean_direction_deg)]}</b> in the picture.`);
+  const dirs = s.directions || [];
+  const list = (ds) => ds.map((d, i) => `${i === ds.length - 1 && i ? "and " : ""}<b>${DIR_LONG[dirIndex(d.deg)]}</b> (${num(d.share * 100)}%)`).join(ds.length > 2 ? ", " : " ");
+  if (s.direction_pattern === "several_at_once" && dirs.length >= 2) {
+    parts.push(`The ash moved in more than one direction at the same time: ${list(dirs)}. `
+      + "This happens when part of the cloud rises while other parts spread out or fall back. "
+      + "The result video shows one arrow for each.");
+  } else if (s.direction_pattern === "changed_over_time" && dirs.length >= 2) {
+    parts.push(`The ash first moved <b>${DIR_LONG[dirIndex(dirs[0].deg)]}</b>, then `
+      + dirs.slice(1).map((d) => `<b>${DIR_LONG[dirIndex(d.deg)]}</b> from ${esc(d.from_label || "later")}`).join(", then ")
+      + ", probably because the wind changed.");
+  } else if (has(s.mean_direction_deg)) {
+    parts.push(`The ash moved <b>${DIR_LONG[dirIndex(s.mean_direction_deg)]}</b> in the picture.`);
+  }
   if (cal && has(s.median_top_rise_m_s)) parts.push(`Its top climbed about <b>${num(s.median_top_rise_m_s)} m every second</b>.`);
   if (cal && s.plume_top_left_frame) parts.push(`The top went out of view${s.plume_top_left_frame_clock ? " at " + s.plume_top_left_frame_clock : ""}, so the real cloud was taller.`);
   if (!cal) parts.push("This video has no distance information, so speed is in screen pixels, not metres.");

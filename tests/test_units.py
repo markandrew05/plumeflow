@@ -10,7 +10,7 @@ from plumeflow import (AnalysisConfig, Calibration, Calibrator, DetectionConfig,
 from plumeflow.config import FarnebackParams
 from plumeflow.detection import ColourModelAshDetector, HeuristicAshDetector
 from plumeflow.evaluation import parse_label
-from plumeflow.flow import farneback, summarise_flow
+from plumeflow.flow import direction_modes, farneback, histogram_modes, summarise_flow
 
 
 # ----------------------------------------------------------------- config --
@@ -74,6 +74,58 @@ def test_summarise_prefers_ash_pixels_and_respects_valid_mask():
     assert s["pixel_source"] == "ash" and s["dx_px"] == pytest.approx(-1.0)
     valid = np.zeros((50, 50), bool)  # nothing valid -> NaN stats
     assert math.isnan(summarise_flow(flow, 0.3, valid=valid)["dx_px"])
+
+
+
+# ------------------------------------------------------- several directions --
+def _noisy(flow, seed=0, sd=0.15):
+    return flow + np.random.default_rng(seed).normal(0, sd, flow.shape).astype(np.float32)
+
+
+def test_one_direction_gives_one_mode_and_low_spread():
+    flow = np.zeros((60, 60, 2), np.float32)
+    flow[..., 1] = -1.5                                   # everything rises
+    s = summarise_flow(_noisy(flow), 0.3)
+    assert s["n_directions"] == 1
+    assert s["dir1_deg"] == pytest.approx(90, abs=5) and s["dir1_share"] == pytest.approx(1.0)
+    assert s["direction_spread"] < 0.1
+
+
+def test_column_rising_while_ash_spreads_both_ways():
+    """Taal-like: centre rises, left part spreads left, right part spreads right.
+    The single median says 'up'; the modes must find all three."""
+    flow = np.zeros((60, 90, 2), np.float32)
+    flow[:, :30, 0] = -2.0                                # left third moves left
+    flow[:, 30:60, 1] = -2.0                              # middle rises
+    flow[:, 60:, 0] = 2.0                                 # right third moves right
+    s = summarise_flow(_noisy(flow, 1), 0.3)
+    assert s["n_directions"] == 3
+    degs = sorted(round(s[f"dir{i}_deg"] / 90) * 90 % 360 for i in (1, 2, 3))
+    assert degs == [0, 90, 180]
+    assert all(s[f"dir{i}_share"] == pytest.approx(1 / 3, abs=0.06) for i in (1, 2, 3))
+    modes = s["_modes"]
+    left = next(m for m in modes if abs(m["deg"] - 180) < 30)
+    right = next(m for m in modes if m["deg"] < 30 or m["deg"] > 330)
+    assert left["cx"] < 30 < 60 < right["cx"]             # arrows start where that ash is
+    assert s["direction_spread"] > 0.5
+
+
+def test_small_side_motion_is_not_reported_as_a_direction():
+    flow = np.zeros((60, 60, 2), np.float32)
+    flow[..., 1] = -2.0
+    flow[:4, :, 0], flow[:4, :, 1] = 2.0, 0.0             # ~7% of pixels move right
+    s = summarise_flow(_noisy(flow, 2), 0.3)
+    assert s["n_directions"] == 1 and s["dir1_deg"] == pytest.approx(90, abs=8)
+
+
+def test_histogram_modes_wraparound_and_empty():
+    h = np.zeros(36); h[0] = h[35] = 5.0; h[18] = 4.0     # around 0/360 and 180
+    m = histogram_modes(h)
+    assert len(m) == 2
+    assert min(abs(m[0][0]), abs(360 - m[0][0])) < 10 and m[0][1] == pytest.approx(10 / 14, abs=0.01)
+    assert histogram_modes(np.zeros(36)) == []
+    modes, hist, spread = direction_modes(np.zeros((5, 5, 2), np.float32), np.zeros((5, 5), bool))
+    assert modes == [] and math.isnan(spread)
 
 
 # --------------------------------------------------------------- presence --
