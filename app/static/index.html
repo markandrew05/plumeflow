@@ -9,25 +9,27 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">plumeflow <span class="muted">plume movement analysis</span></div>
-  <div class="muted small">Values are apparent image motion unless the video is calibrated.</div>
+  <div class="brand">plumeflow <span class="muted">see where a volcano's ash cloud goes</span></div>
 </header>
 
 <div class="layout">
   <aside class="side">
-    <h2>Videos</h2>
+    <h2><span class="num">1</span> Choose a video</h2>
     <ul id="samples" class="samples"></ul>
 
     <label class="upload">
       <input type="file" id="file" accept="video/*">
-      <span>Upload a video</span>
-      <span class="muted small">mp4, mov, avi, mkv</span>
+      <span>Or use your own video</span>
+      <span class="muted small">Click to choose a file</span>
     </label>
     <div id="upload-status" class="small muted"></div>
   </aside>
 
   <main class="main">
-    <section id="empty" class="panel empty">Pick a video on the left to start.</section>
+    <section id="empty" class="panel empty">
+      <p class="big">Pick a volcano video on the left.</p>
+      <p class="muted">The tool watches the ash cloud and tells you which way it moves, how fast, and how high it gets.</p>
+    </section>
 
     <section id="setup" class="panel" hidden>
       <div class="panel-head">
@@ -38,59 +40,78 @@
         <div id="v-info" class="small muted right"></div>
       </div>
 
+      <h2><span class="num">2</span> Mark where the ash comes out</h2>
+      <p class="hint">The orange box should sit on top of the crater, where the ash cloud starts.
+        It's already placed for you. To move it, click and drag on the picture to draw a new box.</p>
+
       <div class="viewer">
         <div class="stage" id="stage">
           <img id="frame" alt="">
-          <div id="box" class="box" hidden><span>analysis box</span></div>
+          <div id="box" class="box" hidden><span>ash starts here</span></div>
         </div>
         <div class="scrub">
+          <span class="small muted">Look through the video</span>
           <input type="range" id="scrub" min="0" value="0">
           <span id="scrub-label" class="small mono"></span>
         </div>
-        <p class="hint small muted">Drag on the frame to draw the box around the vent / plume. With tracking on, the box follows the plume from there.</p>
       </div>
 
-      <div class="settings">
-        <label>Box (x y w h)
-          <input id="roi" class="mono" type="text" spellcheck="false">
-        </label>
-        <label>Ash detection
-          <select id="detector">
-            <option value="none">None (fixed box)</option>
-            <option value="heuristic">Heuristic (dark ash vs sky)</option>
-            <option value="colour">Colour model (from preset)</option>
-          </select>
-        </label>
-        <label class="check"><input id="tracking" type="checkbox"> Track the plume</label>
-        <label>Start frame <input id="start" type="number" min="0"></label>
-        <label>End frame <input id="end" type="number" min="0" placeholder="last"></label>
-        <label>Every Nth frame <input id="step" type="number" min="1"></label>
-        <label>Real seconds per frame <input id="spf" type="number" step="any" min="0" placeholder="video time"></label>
-      </div>
-
+      <h2 class="step3"><span class="num">3</span> Analyse</h2>
       <div class="actions">
-        <button id="run" class="primary">Run analysis</button>
-        <button id="reset" class="ghost">Reset to preset</button>
+        <button id="run" class="primary">Analyse this video</button>
         <div id="progress" class="progress" hidden><div></div></div>
         <span id="status" class="small muted"></span>
       </div>
+
+      <details class="advanced">
+        <summary>Advanced settings <span class="muted small">(you can leave these alone)</span></summary>
+        <div class="settings">
+          <label>Box position (x, y, width, height in pixels)
+            <input id="roi" class="mono" type="text" spellcheck="false">
+          </label>
+          <label>How to spot the ash
+            <select id="detector">
+              <option value="heuristic">Automatic (dark ash against sky)</option>
+              <option value="colour">Learned colours (set up for this video)</option>
+              <option value="none">Don't look for ash, just measure motion in the box</option>
+            </select>
+          </label>
+          <label class="check"><input id="tracking" type="checkbox"> Let the box follow the cloud as it grows</label>
+          <label>Start at frame <input id="start" type="number" min="0"></label>
+          <label>Stop at frame <input id="end" type="number" min="0" placeholder="end of video"></label>
+          <label>Look at every Nth frame <span class="muted">(higher = faster, less detail)</span>
+            <input id="step" type="number" min="1"></label>
+          <label>For timelapses: real seconds between frames
+            <input id="spf" type="number" step="any" min="0" placeholder="not a timelapse"></label>
+          <div class="reset-row"><button id="reset" class="ghost">Put settings back</button></div>
+        </div>
+      </details>
     </section>
 
     <section id="results" class="panel" hidden>
-      <div class="panel-head">
-        <h1>Results</h1>
-        <div class="downloads small">
-          <a id="dl-csv" download>measurements.csv</a>
-          <a id="dl-summary" download>summary.json</a>
-          <a id="dl-config" download>config.json</a>
+      <h1>What happened</h1>
+      <p id="story" class="story"></p>
+
+      <div class="result-grid">
+        <div>
+          <video id="out-video" controls muted playsinline loop></video>
+          <p class="small muted legend">Green box: the ash cloud being followed. Red arrow: the direction it moves. Pink outline: what the tool thinks is ash.</p>
+        </div>
+        <div>
+          <dl id="stats" class="stats"></dl>
+          <div class="downloads small">
+            <a id="dl-csv" download>Download the numbers (spreadsheet)</a>
+            <a id="dl-summary" download>Summary file</a>
+            <a id="dl-config" download>Settings file</a>
+          </div>
         </div>
       </div>
-      <div class="result-grid">
-        <video id="out-video" controls muted playsinline loop></video>
-        <dl id="stats" class="stats"></dl>
-      </div>
-      <h2>Graphs</h2>
-      <div id="plots" class="plots"></div>
+
+      <details class="advanced">
+        <summary>Graphs</summary>
+        <div id="plots" class="plots"></div>
+      </details>
+      <p class="small muted note" id="note"></p>
     </section>
   </main>
 </div>

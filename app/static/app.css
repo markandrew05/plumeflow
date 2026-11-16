@@ -115,3 +115,26 @@ button:disabled { opacity: .5; cursor: default; }
   .side { border-right: none; border-bottom: 1px solid var(--line); }
   .result-grid { grid-template-columns: 1fr; }
 }
+
+/* --- novice-friendly layout --- */
+.num {
+  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+  border-radius: 50%; background: var(--text); color: #fff; font-size: 11px; margin-right: 6px; letter-spacing: 0;
+}
+.main h2 { font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 18px 0 6px; }
+.side h2 { font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--text); }
+.hint { font-size: 13px; color: var(--muted); margin-bottom: 10px; max-width: 760px; }
+.empty .big { font-size: 16px; color: var(--text); margin-bottom: 6px; }
+.scrub .muted { white-space: nowrap; }
+.actions { margin-top: 6px; }
+button.primary { font-size: 14px; padding: 9px 18px; }
+.advanced { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
+.advanced summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.advanced .settings { border-top: none; padding-top: 4px; }
+.reset-row { display: flex; align-items: flex-end; }
+.story { font-size: 15px; line-height: 1.55; max-width: 820px; margin: 6px 0 18px; }
+.story b { font-weight: 600; }
+.legend { margin-top: 6px; }
+.downloads { flex-direction: column; gap: 6px; margin-top: 14px; }
+.note { margin-top: 14px; }
+#results h1 { font-size: 18px; }

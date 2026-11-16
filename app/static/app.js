@@ -4,7 +4,11 @@ const state = {
   samples: [],
   video: null,     // { id, name, description, info, config | null }
   roi: null,       // [x, y, w, h] in processed-frame pixels
-  job: null,
+};
+
+const clock = (sec) => {
+  const s = Math.max(0, Math.round(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
 // ---------------------------------------------------------------- samples --
@@ -18,7 +22,7 @@ async function loadSamples() {
     li.dataset.id = "s:" + s.id;
     li.innerHTML = `<img src="${s.thumb_url}" alt=""><div><div class="t"></div><div class="s"></div></div>`;
     li.querySelector(".t").textContent = s.name;
-    li.querySelector(".s").textContent = `${s.info.duration_s.toFixed(0)} s · ${s.info.width}×${s.info.height}`;
+    li.querySelector(".s").textContent = `${Math.round(s.info.duration_s)} seconds`;
     li.onclick = () => selectVideo({ ...s, id: "s:" + s.id });
     ul.appendChild(li);
   }
@@ -36,10 +40,9 @@ function selectVideo(v) {
   $("setup").hidden = false;
   $("results").hidden = true;
   $("v-name").textContent = v.name;
-  $("v-desc").textContent = v.description || "Your video. Draw a box around the vent, then run.";
-  const i = v.info;
-  $("v-info").innerHTML = `${i.width}×${i.height} px<br>${i.fps} fps · ${i.frames} frames<br>${i.duration_s} s`;
-  $("scrub").max = i.frames - 1;
+  $("v-desc").textContent = v.description || "Your own video.";
+  $("v-info").textContent = `${Math.round(v.info.duration_s)} seconds long`;
+  $("scrub").max = v.info.frames - 1;
   $("detector").querySelector('[value="colour"]').disabled = !(v.config && v.config.detection.method === "colour");
   applyPreset();
 }
@@ -76,7 +79,7 @@ function applyPreset() {
 
 let frameTimer;
 function showFrame(i) {
-  $("scrub-label").textContent = `frame ${i}`;
+  $("scrub-label").textContent = clock(i / state.video.info.fps);
   clearTimeout(frameTimer);
   frameTimer = setTimeout(() => {
     $("frame").src = `/api/frame?video=${encodeURIComponent(state.video.id)}&i=${i}`;
@@ -87,8 +90,7 @@ $("frame").onload = drawBox;
 
 // ---------------------------------------------------------------- the box --
 function scale() {
-  const img = $("frame");
-  return img.clientWidth / state.video.info.width || 1;
+  return $("frame").clientWidth / state.video.info.width || 1;
 }
 
 function drawBox() {
@@ -150,7 +152,7 @@ $("reset").onclick = applyPreset;
 $("file").onchange = async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  $("upload-status").textContent = `Uploading ${f.name} …`;
+  $("upload-status").textContent = `Loading ${f.name} …`;
   try {
     const res = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
     const data = await res.json();
@@ -158,7 +160,7 @@ $("file").onchange = async (e) => {
     $("upload-status").textContent = "";
     addUploaded(data);
   } catch (err) {
-    $("upload-status").textContent = "Upload failed: " + err.message;
+    $("upload-status").textContent = "Couldn't open that video: " + err.message;
   }
   e.target.value = "";
 };
@@ -167,7 +169,7 @@ function addUploaded(data) {
   const li = document.createElement("li");
   li.dataset.id = data.id;
   const v = { id: data.id, name: data.name, info: data.info, config: null };
-  li.innerHTML = `<img src="/api/frame?video=${encodeURIComponent(data.id)}&i=0" alt=""><div><div class="t"></div><div class="s">uploaded</div></div>`;
+  li.innerHTML = `<img src="/api/frame?video=${encodeURIComponent(data.id)}&i=0" alt=""><div><div class="t"></div><div class="s">your video</div></div>`;
   li.querySelector(".t").textContent = data.name;
   li.onclick = () => selectVideo(v);
   $("samples").appendChild(li);
@@ -196,7 +198,7 @@ $("run").onclick = async () => {
     if (!res.ok) throw new Error(data.error);
     poll(data.job, state.video.id);
   } catch (err) {
-    setBusy(false, "Error: " + err.message);
+    setBusy(false, "Something went wrong: " + err.message);
   }
 };
 
@@ -212,29 +214,74 @@ async function poll(jobId, videoId) {
   const job = await res.json();
   $("progress").firstElementChild.style.width = Math.round(job.progress * 100) + "%";
   if (job.status === "done") {
-    setBusy(false, "Done.");
+    setBusy(false, "Done. Results are below.");
     if (state.video && state.video.id === videoId) showResults(job);
     return;
   }
-  if (job.status === "error") return setBusy(false, "Error: " + job.error);
+  if (job.status === "error") return setBusy(false, "Something went wrong: " + job.error);
   $("status").textContent =
-    job.status === "encoding" ? "Writing video …" : job.status === "queued" ? "Waiting …" : `Analysing … ${Math.round(job.progress * 100)}%`;
+    job.status === "encoding" ? "Almost done, making the video …"
+      : job.status === "queued" ? "Waiting …"
+      : `Watching the ash cloud … ${Math.round(job.progress * 100)}%`;
   setTimeout(() => poll(jobId, videoId), 400);
 }
 
 // ---------------------------------------------------------------- results --
-const fmt = (v, digits = 1, unit = "") => (v === null || v === undefined ? "—" : `${Number(v).toFixed(digits)}${unit}`);
+const num = (v, d = 0) => Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+const has = (v) => v !== null && v !== undefined && !Number.isNaN(v);
 
 function directionWords(deg) {
-  if (deg === null || deg === undefined) return "—";
-  const names = ["right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right"];
-  return `${Math.round(deg)}° (${names[Math.round((((deg % 360) + 360) % 360) / 45) % 8]})`;
+  if (!has(deg)) return null;
+  const names = ["to the right", "up and to the right", "straight up", "up and to the left",
+    "to the left", "down and to the left", "straight down", "down and to the right"];
+  return names[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+}
+
+function steadiness(j) {
+  if (!has(j)) return "—";
+  return j < 10 ? "very steady" : j < 30 ? "fairly steady" : "changes a lot";
+}
+
+function firstSeen(s) {
+  if (s.first_plume_clock) return `${s.first_plume_clock} (camera clock)`;
+  if (has(s.first_plume_time_s)) return `${clock(s.first_plume_time_s)} into the video`;
+  return null;
+}
+
+function buildStory(s) {
+  const parts = [];
+  const seen = firstSeen(s);
+  const dir = directionWords(s.mean_direction_deg);
+  const cal = !!s.metres_per_pixel;
+  if (s.detector === "none") {
+    parts.push("The tool measured all movement inside the box (it did not check whether it was ash).");
+  } else if (!s.steps_plume_present) {
+    return "No ash cloud was found. Try drawing the box right over the crater, or pick a part of the video where the ash is visible.";
+  } else if (seen) {
+    parts.push(`The ash cloud was first seen at <b>${seen}</b> and was visible ${num(s.plume_present_percent)}% of the time.`);
+  }
+  if (dir) parts.push(`Overall it moved <b>${dir}</b> in the picture, and its direction was ${steadiness(s.direction_jitter_deg)}.`);
+  if (cal && has(s.median_speed_m_s)) {
+    parts.push(`It drifted at about <b>${num(s.median_speed_m_s)} m/s</b> (${num(s.median_speed_m_s * 3.6)} km/h).`);
+    if (has(s.median_top_rise_m_s)) parts.push(`Its top climbed about <b>${num(s.median_top_rise_m_s)} m every second</b>.`);
+    if (has(s.max_plume_top_m_above_vent)) {
+      let t = `The highest point it reached in view was about <b>${num(s.max_plume_top_m_above_vent)} m above the crater</b>`;
+      t += s.plume_top_left_frame ? `, then the top went out of the picture${s.plume_top_left_frame_clock ? " at " + s.plume_top_left_frame_clock : ""}, so it went even higher.` : ".";
+      parts.push(t);
+    }
+  } else if (s.steps_plume_present || s.detector === "none") {
+    parts.push("This video isn't calibrated, so speeds are measured in screen pixels rather than metres.");
+  }
+  return parts.join(" ");
 }
 
 function showResults(job) {
   const s = job.summary;
   const f = job.files;
+  const cal = !!s.metres_per_pixel;
   $("results").hidden = false;
+  $("story").innerHTML = buildStory(s);
+
   const vid = $("out-video");
   if (f.video) {
     vid.hidden = false;
@@ -245,59 +292,45 @@ function showResults(job) {
   $("dl-summary").href = f.summary + "?download";
   $("dl-config").href = f.config + "?download";
 
-  const realTime = s.time_base && s.time_base.startsWith("real");
-  const rows = [
-    ["sep", "Detection"],
-    ["Plume present", s.detector === "none" ? "not checked" : `${fmt(s.plume_present_percent, 0, "%")} of steps`],
-    ["First seen", s.first_plume_clock || (s.first_plume_time_s != null ? fmt(s.first_plume_time_s, 1, " s") : "—")],
-    ["sep", "Motion (median)"],
-    ["Direction", directionWords(s.mean_direction_deg)],
-    ["Direction jitter", fmt(s.direction_jitter_deg, 1, "°")],
-    ["Speed", fmt(s.median_magnitude_px_per_step, 2, " px/step")],
-    ["Sideways / up", `${fmt(s.median_dx_px_per_step, 2)} / ${fmt(s.median_up_px_per_step, 2)} px`],
-  ];
-  if (s.metres_per_pixel) {
-    rows.push(
-      ["sep", "Calibrated"],
-      ["Drift speed", fmt(s.median_speed_m_s, 1, " m/s")],
-      ["Plume top rise", fmt(s.median_top_rise_m_s, 1, " m/s")],
-      ["Highest top above vent", fmt(s.max_plume_top_m_above_vent, 0, " m")],
-      ["Top left the frame", s.plume_top_left_frame ? s.plume_top_left_frame_clock || "yes" : "no"],
-      ["Scale", fmt(s.metres_per_pixel, 1, " m/px")],
-    );
-  } else if (s.median_top_rise_px_per_s != null) {
-    rows.push(["Plume top rise", fmt(s.median_top_rise_px_per_s, 2, " px/s")]);
+  const dir = directionWords(s.mean_direction_deg);
+  const rows = [];
+  if (s.detector !== "none") {
+    rows.push(["Ash cloud visible", has(s.plume_present_percent) ? `${num(s.plume_present_percent)}% of the time` : "—"]);
+    rows.push(["First seen", firstSeen(s) || "—"]);
   }
-  rows.push(
-    ["sep", "Run"],
-    ["Steps analysed", `${s.steps_total} (frames ${s.frames_analysed[0]}–${s.frames_analysed[1]})`],
-    ["Time base", realTime ? `real, ${s.seconds_per_step} s/step` : "video"],
-    ["Processing", `${fmt(s.processing_time_s, 1, " s")} (${fmt(s.processing_steps_per_s, 0)} steps/s)`],
-  );
+  rows.push(["Moving", dir ? `${dir} (${num(s.mean_direction_deg)}°)` : "—"]);
+  rows.push(["Direction", steadiness(s.direction_jitter_deg)]);
+  if (cal) {
+    rows.push(["Drift speed", has(s.median_speed_m_s) ? `${num(s.median_speed_m_s, 1)} m/s` : "—"]);
+    rows.push(["Top climbs at", has(s.median_top_rise_m_s) ? `${num(s.median_top_rise_m_s, 1)} m/s` : "—"]);
+    rows.push(["Highest top seen", has(s.max_plume_top_m_above_vent) ? `${num(s.max_plume_top_m_above_vent)} m above crater` : "—"]);
+  } else {
+    rows.push(["Speed (on screen)", has(s.median_magnitude_px_per_step) ? `${num(s.median_magnitude_px_per_step, 2)} pixels per step` : "—"]);
+  }
+  rows.push(["Analysis took", `${num(s.processing_time_s, 1)} seconds`]);
+
   const dl = $("stats");
   dl.innerHTML = "";
   for (const [k, v] of rows) {
     const d = document.createElement("div");
-    if (k === "sep") {
-      d.className = "sep";
-      d.innerHTML = "<dt></dt>";
-      d.firstChild.textContent = v;
-    } else {
-      d.innerHTML = "<dt></dt><dd></dd>";
-      d.children[0].textContent = k;
-      d.children[1].textContent = v;
-    }
+    d.innerHTML = "<dt></dt><dd></dd>";
+    d.children[0].textContent = k;
+    d.children[1].textContent = v;
     dl.appendChild(d);
   }
 
+  $("note").textContent = cal
+    ? "Heights and speeds in metres are rough estimates based on the camera's distance from the volcano. This tool does not predict eruptions; follow official PHIVOLCS advisories."
+    : "This tool does not predict eruptions; follow official PHIVOLCS advisories.";
+
   const labels = {
-    plot_magnitude: "Speed over time",
-    plot_direction: "Direction over time",
-    plot_direction_rose: "Direction rose",
-    plot_components: "Sideways and vertical motion",
-    plot_active_area: "Moving area",
-    plot_presence: "Plume presence",
-    plot_plume_top: "Plume top height",
+    plot_magnitude: "How fast it moved over time",
+    plot_direction: "Which way it moved over time",
+    plot_direction_rose: "Directions, summed up (longer bar = more often)",
+    plot_components: "Sideways and upward movement over time",
+    plot_active_area: "How much of the box was moving",
+    plot_presence: "When the ash cloud was visible",
+    plot_plume_top: "Height of the top of the cloud",
   };
   const plots = $("plots");
   plots.innerHTML = "";
