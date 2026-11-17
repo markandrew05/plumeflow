@@ -45,7 +45,7 @@ function selectVideo(v) {
   $("empty").hidden = true;
   $("setup").hidden = false;
   clearResults();
-  $("run").textContent = "Analyse this video";
+  $("run").textContent = "Analyse";
   $("status").textContent = "";
 
   $("v-name").textContent = v.volcano ? `${v.volcano} Volcano` : v.name;
@@ -146,8 +146,10 @@ $("reset-box").onclick = () => { state.roi = presetRoi(); syncRoi(); };
   });
   stage.addEventListener("pointerup", () => {
     if (start && (state.roi[2] < 8 || state.roi[3] < 8)) {
-      state.roi[2] = Math.max(state.roi[2], 40);
-      state.roi[3] = Math.max(state.roi[3], 40);
+      // a click rather than a drag: make a small box that stays inside the frame
+      const i = state.video.info;
+      const w = Math.min(Math.max(state.roi[2], 40), i.width), h = Math.min(Math.max(state.roi[3], 40), i.height);
+      state.roi = [Math.min(state.roi[0], i.width - w), Math.min(state.roi[1], i.height - h), w, h];
       syncRoi();
     }
     start = null;
@@ -222,7 +224,7 @@ $("run").onclick = async () => {
     if (!res.ok) throw new Error(data.error);
     poll(data.job, state.video.id);
   } catch (err) {
-    $("run").textContent = "Analyse this video";
+    $("run").textContent = "Analyse";
     setBusy(false, "Something went wrong: " + err.message);
   }
 };
@@ -235,7 +237,7 @@ function setBusy(busy, msg) {
   $("busy").hidden = !busy;
   $("stage").classList.toggle("locked", busy);
   if (!busy) $("progress").firstElementChild.style.width = "0";
-  $("status").textContent = msg || "";
+  $("status").textContent = busy ? "" : (msg || "");
   $("busy-text").textContent = msg || "Analysing …";
 }
 
@@ -252,16 +254,15 @@ async function poll(jobId, videoId) {
       return showResults(job);
     }
     if (job.status === "error") {
-      $("run").textContent = "Analyse this video";
+      $("run").textContent = "Analyse";
       return setBusy(false, "Something went wrong: " + job.error);
     }
     const msg = job.status === "encoding" ? "Making the result video …"
       : job.status === "queued" ? "Waiting …" : `Following the ash cloud … ${pct}%`;
-    $("status").textContent = msg;
     $("busy-text").textContent = msg;
     setTimeout(() => poll(jobId, videoId), 400);
   } catch (err) {
-    $("run").textContent = "Analyse this video";
+    $("run").textContent = "Analyse";
     setBusy(false, "Something went wrong: " + err.message);
   }
 }

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import os
+import re
 import shutil
 import sys
 import threading
@@ -47,18 +49,25 @@ def to_h264(src: str, dst: str) -> bool:
     w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     tmp = dst + ".part.mp4"
     out = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"avc1"), fps, (w, h))
-    if not out.isOpened():
+    written = 0
+    try:
+        if not out.isOpened():
+            return False
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            out.write(frame)
+            written += 1
+    except cv2.error:
+        written = 0
+    finally:
         cap.release()
-        if os.path.exists(tmp):
+        out.release()
+        if not written and os.path.exists(tmp):
             os.remove(tmp)
+    if not written:
         return False
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        out.write(frame)
-    cap.release()
-    out.release()
     os.replace(tmp, dst)
     return True
 
@@ -103,8 +112,17 @@ def video_path(vid: str) -> str:
         for s in SAMPLES:
             if s["id"] == vid[2:]:
                 return s["path"]
-    elif vid.startswith("u:") and vid[2:] in UPLOADED:
-        return UPLOADED[vid[2:]]
+    elif vid.startswith("u:"):
+        uid = vid[2:]
+        if uid in UPLOADED:
+            return UPLOADED[uid]
+        # the server may have restarted since the upload: look for the file on disk
+        if re.fullmatch(r"[0-9a-f]{10}", uid):
+            for ext in VIDEO_EXT:
+                p = os.path.join(UPLOADS, uid + ext)
+                if os.path.isfile(p):
+                    UPLOADED[uid] = p
+                    return p
     raise FileNotFoundError("unknown video")
 
 
@@ -114,8 +132,36 @@ def info_dict(path: str) -> dict:
             "width": i.proc_width, "height": i.proc_height}
 
 
+def json_safe(obj):
+    """Replace NaN/inf (and numpy scalars) so the browser can parse the JSON."""
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    if hasattr(obj, "item") and not isinstance(obj, (str, bytes)):  # numpy scalar
+        try:
+            obj = obj.item()
+        except (TypeError, ValueError):
+            pass
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
+
+
 # ------------------------------------------------------------------- jobs --
 JOBS: dict = {}
+KEEP_RUNS = 20
+
+
+def prune_runs(keep: int = KEEP_RUNS) -> None:
+    """Delete all but the newest `keep` finished result folders."""
+    active = {j for j, job in JOBS.items() if job["status"] in ("queued", "running", "encoding")}
+    dirs = [d for d in glob.glob(os.path.join(RUNS, "*"))
+            if os.path.isdir(d) and os.path.basename(d) not in active]
+    dirs.sort(key=os.path.getmtime, reverse=True)
+    for d in dirs[keep:]:
+        shutil.rmtree(d, ignore_errors=True)
+        JOBS.pop(os.path.basename(d), None)
 RUN_LOCK = threading.Lock()
 
 
@@ -134,8 +180,9 @@ def run_job(job_id: str, path: str, cfg: AnalysisConfig) -> None:
             files = {}
             raw = os.path.join(out, "annotated.mp4")
             if os.path.exists(raw):
-                to_h264(raw, os.path.join(out, "annotated_web.mp4"))
-                files["video"] = f"/runs/{job_id}/annotated_web.mp4"
+                # fall back to the raw file if the browser-friendly copy can't be made
+                web = "annotated_web.mp4" if to_h264(raw, os.path.join(out, "annotated_web.mp4")) else "annotated.mp4"
+                files["video"] = f"/runs/{job_id}/{web}"
             files["csv"] = f"/runs/{job_id}/measurements.csv"
             files["summary"] = f"/runs/{job_id}/summary.json"
             files["config"] = f"/runs/{job_id}/config_used.json"
@@ -178,13 +225,17 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=STATIC, **kw)
 
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def log_message(self, fmt, *args):
         if "/api/jobs/" not in str(args[0] if args else ""):
             sys.stderr.write("  " + fmt % args + "\n")
 
     # helpers
     def send_json(self, obj, code=200):
-        body = json.dumps(obj, default=str).encode()
+        body = json.dumps(json_safe(obj), default=str, allow_nan=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -199,14 +250,21 @@ class Handler(SimpleHTTPRequestHandler):
         start, end = 0, size - 1
         rng = self.headers.get("Range")
         if rng and rng.startswith("bytes=") and size > 0:
-            a, _, b = rng[6:].partition("-")
-            if a:
-                start = int(a)
-                end = int(b) if b else end
-            else:
-                start = max(0, size - int(b))
-            start = max(0, min(start, size - 1))
-            end = max(start, min(end, size - 1))
+            a, _, b = rng[6:].split(",")[0].strip().partition("-")
+            try:
+                if a:
+                    start = int(a)
+                    end = min(int(b), size - 1) if b else end
+                else:
+                    start = max(0, size - int(b))
+                valid = 0 <= start <= end
+            except ValueError:
+                valid = False
+            if not valid:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
             self.send_response(HTTPStatus.PARTIAL_CONTENT)
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         else:
@@ -214,7 +272,6 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
-        self.send_header("Cache-Control", "no-cache")
         if path.endswith((".csv", ".json")) and "download" in self.path:
             self.send_header("Content-Disposition", f'attachment; filename="{os.path.basename(path)}"')
         self.end_headers()
@@ -304,6 +361,7 @@ class Handler(SimpleHTTPRequestHandler):
                     base = next(s["config"] for s in SAMPLES if s["id"] == body["video"][2:])
                 cfg = build_config(base, body.get("options", {}))
                 cfg.validate()
+                prune_runs()
                 job_id = uuid.uuid4().hex[:10]
                 JOBS[job_id] = {"id": job_id, "status": "queued", "progress": 0.0}
                 threading.Thread(target=run_job, args=(job_id, path, cfg), daemon=True).start()
@@ -318,6 +376,7 @@ def main():
     port = int(os.environ.get("PORT", "8765"))
     print("plumeflow UI - loading samples")
     SAMPLES = load_samples()
+    prune_runs()
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"ready: http://localhost:{port}", flush=True)
     try:
