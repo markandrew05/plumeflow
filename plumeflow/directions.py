@@ -15,7 +15,6 @@ as a track with an identity:
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -52,8 +51,8 @@ class DirectionTracker:
     hold: int = 3                # steps a shown direction may go missing
     appear_share: float = 0.22   # share needed to start showing a direction
     vanish_share: float = 0.12   # share below which a shown direction is dropped
-    min_sep_deg: float = 60.0
-    match_deg: float = 50.0      # how far a direction may turn between steps and stay the same track
+    min_sep_deg: float = 45.0
+    match_deg: float = 42.0      # how far a direction may turn between steps and stay the same track
     live_share: float = 0.06     # a direction must hold this share of the current step's motion too
     ease: float = 0.35           # fraction of the gap closed per step for displayed values
     _mem: Optional[np.ndarray] = field(default=None, repr=False)

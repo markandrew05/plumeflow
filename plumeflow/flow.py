@@ -8,7 +8,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from .config import FarnebackParams
+from .config import FarnebackParams, LucasKanadeParams
 
 MAX_MODES = 3
 NAN_STATS = {
@@ -31,7 +31,7 @@ def _circ_dist(a, b):
     return np.abs((np.asarray(a, float) - b + 180.0) % 360.0 - 180.0)
 
 
-def histogram_modes(hist: np.ndarray, min_share: float = 0.15, min_sep_deg: float = 60.0,
+def histogram_modes(hist: np.ndarray, min_share: float = 0.15, min_sep_deg: float = 45.0,
                     max_modes: int = MAX_MODES):
     """Main directions in a circular direction histogram.
 
@@ -75,7 +75,7 @@ def histogram_modes(hist: np.ndarray, min_share: float = 0.15, min_sep_deg: floa
 
 
 def direction_modes(flow: np.ndarray, sel: np.ndarray, min_share: float = 0.15,
-                    min_sep_deg: float = 60.0, min_px: int = 25):
+                    min_sep_deg: float = 45.0, min_px: int = 25):
     """Split the selected flow pixels into up to MAX_MODES main directions.
 
     Returns (modes, hist, spread):
@@ -130,6 +130,47 @@ def to_gray(frame: np.ndarray, blur: int) -> np.ndarray:
 def farneback(prev_gray: np.ndarray, gray: np.ndarray, p: FarnebackParams) -> np.ndarray:
     return cv2.calcOpticalFlowFarneback(prev_gray, gray, None, p.pyr_scale, p.levels,
                                         p.winsize, p.iterations, p.poly_n, p.poly_sigma, 0)
+
+
+def lucas_kanade(prev_gray: np.ndarray, gray: np.ndarray, p: LucasKanadeParams) -> np.ndarray:
+    """Sparse pyramidal Lucas-Kanade optical flow projected onto a (H, W, 2) grid."""
+    h, w = prev_gray.shape[:2]
+    flow = np.zeros((h, w, 2), dtype=np.float32)
+    pts0 = cv2.goodFeaturesToTrack(
+        prev_gray, maxCorners=p.max_corners, qualityLevel=p.quality_level, minDistance=p.min_distance
+    )
+    if pts0 is None or len(pts0) == 0:
+        return flow
+    pts1, status, _ = cv2.calcOpticalFlowPyrLK(
+        prev_gray, gray, pts0, None, winSize=(p.win_size, p.win_size), maxLevel=p.max_level
+    )
+    if pts1 is None or status is None:
+        return flow
+    ok = status.ravel() == 1
+    p0 = pts0.reshape(-1, 2)[ok]
+    p1 = pts1.reshape(-1, 2)[ok]
+    in_bounds = (p1[:, 0] >= 0) & (p1[:, 0] < w) & (p1[:, 1] >= 0) & (p1[:, 1] < h)
+    dx_all = p1[:, 0] - p0[:, 0]
+    dy_all = p1[:, 1] - p0[:, 1]
+    valid = in_bounds & np.isfinite(dx_all) & np.isfinite(dy_all)
+    if not np.any(valid):
+        return flow
+    fx = np.zeros((h, w), dtype=np.float32)
+    fy = np.zeros((h, w), dtype=np.float32)
+    for (x, y), dx, dy in zip(p0[valid], dx_all[valid], dy_all[valid]):
+        cx, cy = int(round(x)), int(round(y))
+        cv2.circle(fx, (cx, cy), 4, float(dx), -1)
+        cv2.circle(fy, (cx, cy), 4, float(dy), -1)
+    flow[..., 0] = fx
+    flow[..., 1] = fy
+    return flow
+
+
+def compute_flow(prev_gray: np.ndarray, gray: np.ndarray, cfg) -> np.ndarray:
+    """Compute optical flow using the configured method ('farneback' or 'lucas_kanade')."""
+    if getattr(cfg, "flow_method", "farneback") == "lucas_kanade":
+        return lucas_kanade(prev_gray, gray, cfg.lk)
+    return farneback(prev_gray, gray, cfg.flow)
 
 
 def image_angle_deg(dx: float, dy: float) -> float:

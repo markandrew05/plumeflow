@@ -85,13 +85,16 @@ class PlumeTracker:
         return region
 
     def _predict(self, flow_full: Optional[np.ndarray],
-                 flow_origin: Tuple[int, int] = (0, 0)) -> np.ndarray:
+                 flow_origin: Tuple[int, int] = (0, 0),
+                 sparse: bool = False) -> np.ndarray:
         prev = self.region.astype(np.uint8)
         if flow_full is not None:
             wx0, wy0 = flow_origin
             fh, fw = flow_full.shape[:2]
             sel = self.region[wy0:wy0 + fh, wx0:wx0 + fw] & ~np.isnan(flow_full[..., 0])
-            if sel.sum() > 20:
+            if sparse:
+                sel = sel & (np.hypot(flow_full[..., 0], flow_full[..., 1]) > 1e-6)
+            if sel.sum() > (3 if sparse else 20):
                 dx = float(np.median(flow_full[..., 0][sel]))
                 dy = float(np.median(flow_full[..., 1][sel]))
                 M = np.float32([[1, 0, dx], [0, 1, dy]])
@@ -124,7 +127,7 @@ class PlumeTracker:
 
     # ------------------------------------------------------------- update --
     def update(self, ash_mask: np.ndarray, flow_full: Optional[np.ndarray] = None,
-               flow_origin: Tuple[int, int] = (0, 0)) -> TrackState:
+               flow_origin: Tuple[int, int] = (0, 0), sparse: bool = False) -> TrackState:
         """ash_mask: uint8/bool full-frame ash mask. flow_full: optional flow
         patch (NaN where not computed) at `flow_origin` used to carry the region forward."""
         cfg = self.cfg
@@ -134,19 +137,25 @@ class PlumeTracker:
             fh, fw = flow_full.shape[:2]
             wy1, wx1 = wy0 + fh, wx0 + fw
             mag = np.hypot(flow_full[..., 0], flow_full[..., 1])
+            if sparse:
+                k_sparse = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (29, 29))
+                mag_valid = np.where(np.isnan(mag), 0.0, mag).astype(np.float32)
+                mag = cv2.dilate(mag_valid, k_sparse)
             # pixels much slower than the plume itself (terrain, slow clouds that
             # touch it) are not plume; pixels outside the flow window (NaN) are kept
             thr = cfg.min_motion
             if self.region is not None:
                 m = mag[self.region[wy0:wy1, wx0:wx1] & ~np.isnan(mag)]
-                if m.size > 20:
+                if sparse:
+                    m = m[m > 1e-6]
+                if m.size > (3 if sparse else 20):
                     thr = max(thr, cfg.min_motion_fraction * float(np.median(m)))
             if thr > 0:
                 cand[wy0:wy1, wx0:wx1] &= np.isnan(mag) | (mag > thr)
         if self.region is None:
             res = self._clean_stats(self._init_region(cand.astype(np.uint8)))
         else:
-            region = self._predict(flow_full, flow_origin) & cand
+            region = self._predict(flow_full, flow_origin, sparse=sparse) & cand
             if cfg.reseed_from_source:
                 region |= self._init_region(cand.astype(np.uint8))  # new ash leaving the vent joins the plume
             res = self._clean_stats(region)

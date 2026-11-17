@@ -22,6 +22,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import cv2
+import numpy as np
 
 APP = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(APP)
@@ -132,6 +133,42 @@ def info_dict(path: str) -> dict:
             "width": i.proc_width, "height": i.proc_height}
 
 
+def auto_detect_roi(path: str) -> list[int]:
+    """Automatically locate the main moving plume region by sampling frame differences."""
+    info = read_video_info(path, MAX_WIDTH)
+    W, H = info.proc_width, info.proc_height
+    n = max(1, info.frame_count)
+    fallback = [W // 4, H // 4, W // 2, H // 2]
+    if n < 3:
+        return fallback
+    step = max(2, min(8, n // 30))
+    indices = sorted({max(0, min(n - step - 1, int(n * f))) for f in (0.1, 0.25, 0.4, 0.55, 0.7, 0.85)})
+    acc = np.zeros((H, W), dtype=np.float32)
+    for idx in indices:
+        a = cv2.GaussianBlur(cv2.cvtColor(get_frame(path, idx, MAX_WIDTH), cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        b = cv2.GaussianBlur(cv2.cvtColor(get_frame(path, idx + step, MAX_WIDTH), cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        diff = cv2.absdiff(a, b)
+        acc += (diff > 14).astype(np.float32)
+    mask = (acc >= max(1.0, len(indices) * 0.25)).astype(np.uint8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    num_lbl, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    if num_lbl <= 1:
+        return fallback
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    best = int(np.argmax(areas)) + 1
+    if areas[best - 1] < 100:
+        return fallback
+    x, y, w, h = [int(stats[best, k]) for k in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT)]
+    pad_x, pad_y = max(12, int(w * 0.15)), max(12, int(h * 0.15))
+    x0 = max(0, x - pad_x)
+    y0 = max(0, y - pad_y)
+    x1 = min(W, x + w + pad_x)
+    y1 = min(H, y + h + pad_y)
+    return [x0, y0, max(48, x1 - x0), max(48, y1 - y0)]
+
+
 def json_safe(obj):
     """Replace NaN/inf (and numpy scalars) so the browser can parse the JSON."""
     if isinstance(obj, dict):
@@ -165,17 +202,62 @@ def prune_runs(keep: int = KEEP_RUNS) -> None:
 RUN_LOCK = threading.Lock()
 
 
-def run_job(job_id: str, path: str, cfg: AnalysisConfig) -> None:
+def _method_metrics(summary: dict) -> dict:
+    return {
+        "processing_time_s": summary.get("processing_time_s"),
+        "processing_steps_per_s": summary.get("processing_steps_per_s"),
+        "median_magnitude_px_per_step": summary.get("median_magnitude_px_per_step"),
+        "median_speed_m_s": summary.get("median_speed_m_s"),
+        "mean_direction_deg": summary.get("mean_direction_deg"),
+        "direction_jitter_deg": summary.get("direction_jitter_deg"),
+        "plume_present_percent": summary.get("plume_present_percent"),
+    }
+
+
+def run_job(job_id: str, path: str, cfg: AnalysisConfig, compare: bool = False) -> None:
     job = JOBS[job_id]
     out = os.path.join(RUNS, job_id)
 
     def progress(k, n):
-        job["progress"] = min(0.95, k / max(n, 1) * 0.95)
+        scale = 0.42 if compare else 0.95
+        job["progress"] = min(scale, k / max(n, 1) * scale)
 
     with RUN_LOCK:
         job["status"] = "running"
         try:
+            if compare and cfg.flow_viz == "summary":
+                cfg.flow_viz = "vectors"
             res = analyze(path, cfg, out, progress=progress)
+            comparison = None
+            other_dir = None
+            other_method = None
+            if compare:
+                other_method = "lucas_kanade" if cfg.flow_method == "farneback" else "farneback"
+                other_cfg = AnalysisConfig.from_dict(cfg.to_dict())
+                other_cfg.flow_method = other_method
+                other_cfg.write_video = True
+                other_dir = os.path.join(out, f"compare_{other_method}")
+
+                def progress2(k, n):
+                    job["progress"] = min(0.84, 0.42 + k / max(n, 1) * 0.42)
+
+                other_res = analyze(path, other_cfg, other_dir, progress=progress2)
+                by_method = {
+                    cfg.flow_method: _method_metrics(res.summary),
+                    other_method: _method_metrics(other_res.summary),
+                }
+                fb, lk = by_method["farneback"], by_method["lucas_kanade"]
+                d1, d2 = fb["mean_direction_deg"], lk["mean_direction_deg"]
+                dir_diff = round(abs((d1 - d2 + 180.0) % 360.0 - 180.0), 1) if (d1 is not None and d2 is not None) else None
+                fb_sps = fb["processing_steps_per_s"] or 0
+                lk_sps = lk["processing_steps_per_s"] or 0
+                comparison = {
+                    "primary": cfg.flow_method,
+                    "farneback": fb,
+                    "lucas_kanade": lk,
+                    "direction_diff_deg": dir_diff,
+                    "speed_ratio": round(lk_sps / fb_sps, 2) if fb_sps > 0 else None,
+                }
             job["status"] = "encoding"
             files = {}
             raw = os.path.join(out, "annotated.mp4")
@@ -183,12 +265,20 @@ def run_job(job_id: str, path: str, cfg: AnalysisConfig) -> None:
                 # fall back to the raw file if the browser-friendly copy can't be made
                 web = "annotated_web.mp4" if to_h264(raw, os.path.join(out, "annotated_web.mp4")) else "annotated.mp4"
                 files["video"] = f"/runs/{job_id}/{web}"
+            if compare and other_dir:
+                other_raw = os.path.join(other_dir, "annotated.mp4")
+                if os.path.exists(other_raw):
+                    other_web = "annotated_web.mp4" if to_h264(other_raw, os.path.join(other_dir, "annotated_web.mp4")) else "annotated.mp4"
+                    other_url = f"/runs/{job_id}/compare_{other_method}/{other_web}"
+                    files[f"{other_method}_video"] = other_url
+                if "video" in files:
+                    files[f"{cfg.flow_method}_video"] = files["video"]
             files["csv"] = f"/runs/{job_id}/measurements.csv"
             files["summary"] = f"/runs/{job_id}/summary.json"
             files["config"] = f"/runs/{job_id}/config_used.json"
             files["plots"] = [f"/runs/{job_id}/{os.path.basename(p)}"
                               for p in sorted(glob.glob(os.path.join(out, "plot_*.png")))]
-            job.update(status="done", progress=1.0, summary=res.summary, files=files)
+            job.update(status="done", progress=1.0, summary=res.summary, files=files, comparison=comparison)
         except Exception as e:  # report any failure to the page
             traceback.print_exc()
             job.update(status="error", error=str(e) or e.__class__.__name__)
@@ -205,10 +295,14 @@ def build_config(base: dict, opts: dict) -> AnalysisConfig:
         cfg.start_frame = max(0, int(opts["start"]))
     end = opts.get("end")
     cfg.end_frame = int(end) if end not in (None, "", 0) else None
+    if opts.get("flow_method"):
+        cfg.flow_method = opts["flow_method"]
     if opts.get("detector"):
         cfg.detection.method = opts["detector"]
     cfg.tracking.enabled = bool(opts.get("tracking", True))
     cfg.overlay = "full" if opts.get("overlay") == "full" else "simple"
+    if opts.get("flow_viz") in ("summary", "vectors", "hsv"):
+        cfg.flow_viz = opts["flow_viz"]
     if "looking_down" in opts:
         cfg.looking_down = bool(opts["looking_down"])
     if "seconds_per_frame" in opts:  # otherwise keep the preset's timelapse setting
@@ -299,6 +393,9 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             if u.path == "/api/samples":
                 return self.send_json([{k: v for k, v in s.items() if k != "path"} for s in SAMPLES])
+            if u.path == "/api/auto-roi":
+                path = video_path(q["video"][0])
+                return self.send_json({"roi": auto_detect_roi(path)})
             if u.path == "/api/frame":
                 path = video_path(q["video"][0])
                 i = int(q.get("i", ["0"])[0])
@@ -362,9 +459,10 @@ class Handler(SimpleHTTPRequestHandler):
                 cfg = build_config(base, body.get("options", {}))
                 cfg.validate()
                 prune_runs()
+                compare = bool(body.get("options", {}).get("compare", False))
                 job_id = uuid.uuid4().hex[:10]
                 JOBS[job_id] = {"id": job_id, "status": "queued", "progress": 0.0}
-                threading.Thread(target=run_job, args=(job_id, path, cfg), daemon=True).start()
+                threading.Thread(target=run_job, args=(job_id, path, cfg, compare), daemon=True).start()
                 return self.send_json({"job": job_id})
         except (FileNotFoundError, ValueError, KeyError, json.JSONDecodeError) as e:
             return self.send_json({"error": str(e)}, 400)

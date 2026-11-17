@@ -1,6 +1,21 @@
 const $ = (id) => document.getElementById(id);
 
-const state = { samples: [], video: null, roi: null, busy: false };
+const state = { samples: [], video: null, roi: null, busy: false, mode: "farneback" };
+
+const MODE_INFO = {
+  farneback: {
+    btn: "Analyse with Farnebäck",
+    desc: "Dense optical flow — measures motion at every pixel in the ash region.",
+  },
+  lucas_kanade: {
+    btn: "Analyse with Lucas–Kanade",
+    desc: "Sparse optical flow — tracks distinct corner features (usually faster).",
+  },
+  compare: {
+    btn: "Compare Farnebäck vs. Lucas–Kanade",
+    desc: "Runs both methods side-by-side with local flow vectors so you can see dense vs. sparse.",
+  },
+};
 
 const clock = (sec) => {
   const s = Math.max(0, Math.round(sec));
@@ -45,7 +60,6 @@ function selectVideo(v) {
   $("empty").hidden = true;
   $("setup").hidden = false;
   clearResults();
-  $("run").textContent = "Analyse";
   $("status").textContent = "";
 
   $("v-name").textContent = v.volcano ? `${v.volcano} Volcano` : v.name;
@@ -53,14 +67,19 @@ function selectVideo(v) {
   const cal = v.config && v.config.calibration;
   const badge = cal && cal.distance_m ? "Real heights in metres" : cal && cal.clock_ref_time ? "Real clock times" : "";
   $("v-meta").innerHTML = meta + (badge ? ` <span class="badge">${badge}</span>` : "");
-  $("v-desc").textContent = v.description || "Your own video. Drag a box over the crater where the ash comes out, then press Analyse.";
+  $("v-desc").textContent = v.description || "Your own video. Drag a box over the crater where the ash comes out, then run analysis.";
   $("v-desc").hidden = false;
 
   $("detector").querySelector('[value="colour"]').hidden = !(v.config && v.config.detection.method === "colour");
   applyOptions();
   state.roi = presetRoi();
-  showFrame(v.setup_frame ?? 0);
+  const f0 = v.setup_frame ?? 0;
+  $("setup-frame").max = Math.max(0, v.info.frames - 1);
+  $("setup-frame").value = f0;
+  updateScrubberLabel(f0);
+  showFrame(f0);
   syncRoi();
+  if (!v.config) autoDetectBox();
 }
 
 function presetRoi() {
@@ -84,8 +103,27 @@ function setStep(n) {
   sel.value = String(n);
 }
 
+function setMode(mode) {
+  state.mode = mode;
+  document.querySelectorAll("#mode-switch .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === mode);
+  });
+  const info = MODE_INFO[mode] || MODE_INFO.farneback;
+  $("mode-desc").textContent = info.desc;
+  if (!state.busy) $("run").textContent = info.btn;
+  if (mode === "compare" && $("flow-viz").value === "summary") {
+    $("flow-viz").value = "vectors";
+  }
+}
+
+document.querySelectorAll("#mode-switch .seg-btn").forEach((b) => {
+  b.onclick = () => !state.busy && setMode(b.dataset.mode);
+});
+
 function applyOptions() {
   const v = state.video, c = v.config, fps = v.info.fps;
+  setMode((c && c.flow_method) || "farneback");
+  $("flow-viz").value = (c && c.flow_viz) || "summary";
   $("detector").value = c ? c.detection.method : "heuristic";
   $("tracking").checked = c ? c.tracking.enabled : true;
   $("start").value = c ? +(c.start_frame / fps).toFixed(1) : 0;
@@ -97,10 +135,24 @@ function applyOptions() {
 }
 $("reset").onclick = applyOptions;
 
+function updateScrubberLabel(i) {
+  const fps = (state.video && state.video.info.fps) || 30;
+  $("setup-frame-label").textContent = `${clock(i / fps)} · f${i}`;
+}
+
 function showFrame(i) {
   $("frame").src = `/api/frame?video=${encodeURIComponent(state.video.id)}&i=${i}`;
 }
 $("frame").onload = drawBox;
+
+let scrubTimer;
+$("setup-frame").addEventListener("input", (e) => {
+  if (!state.video || state.busy) return;
+  const i = Number(e.target.value) || 0;
+  updateScrubberLabel(i);
+  clearTimeout(scrubTimer);
+  scrubTimer = setTimeout(() => showFrame(i), 60);
+});
 
 // -------------------------------------------------------------------- box --
 function scale() {
@@ -111,8 +163,12 @@ function drawBox() {
   if (!state.roi) return;
   const s = scale();
   const [x, y, w, h] = state.roi;
-  Object.assign($("box").style, { left: x * s + "px", top: y * s + "px", width: w * s + "px", height: h * s + "px" });
-  $("box").hidden = !(w && h);
+  const box = $("box");
+  Object.assign(box.style, { left: x * s + "px", top: y * s + "px", width: w * s + "px", height: h * s + "px" });
+  box.classList.toggle("inside-tag", y * s < 26);
+  box.hidden = !(w && h);
+  $("box-dims").textContent = `${w} × ${h}`;
+  $("roi-readout").textContent = `${w} × ${h} px @ (${x}, ${y})`;
 }
 
 function syncRoi() {
@@ -122,9 +178,28 @@ function syncRoi() {
 
 $("reset-box").onclick = () => { state.roi = presetRoi(); syncRoi(); };
 
+async function autoDetectBox() {
+  if (!state.video || state.busy) return;
+  const vid = state.video.id;
+  $("auto-box").textContent = "Detecting …";
+  $("auto-box").disabled = true;
+  try {
+    const res = await fetch(`/api/auto-roi?video=${encodeURIComponent(vid)}`);
+    const data = await res.json();
+    if (res.ok && data.roi && state.video && state.video.id === vid) {
+      state.roi = data.roi;
+      syncRoi();
+    }
+  } finally {
+    $("auto-box").textContent = "Auto-detect";
+    $("auto-box").disabled = false;
+  }
+}
+$("auto-box").onclick = autoDetectBox;
+
 (() => {
   const stage = $("stage");
-  let start = null;
+  let drag = null; // { type: "draw" | "move" | "resize", dir?, startPt, startRoi }
   const pt = (e) => {
     const r = $("frame").getBoundingClientRect();
     const s = scale(), i = state.video.info;
@@ -135,37 +210,69 @@ $("reset-box").onclick = () => { state.roi = presetRoi(); syncRoi(); };
   };
   stage.addEventListener("pointerdown", (e) => {
     if (!state.video || state.busy) return;
-    start = pt(e);
+    const handle = e.target.closest(".handle");
+    const p = pt(e);
+    if (handle && state.roi) {
+      drag = { type: "resize", dir: handle.dataset.dir, startPt: p, startRoi: state.roi.slice() };
+    } else if (e.target.closest("#box") && state.roi) {
+      drag = { type: "move", startPt: p, startRoi: state.roi.slice() };
+    } else {
+      drag = { type: "draw", startPt: p, startRoi: null };
+    }
     stage.setPointerCapture(e.pointerId);
   });
   stage.addEventListener("pointermove", (e) => {
-    if (!start) return;
+    if (!drag) return;
     const [x, y] = pt(e);
-    state.roi = [Math.min(x, start[0]), Math.min(y, start[1]), Math.abs(x - start[0]), Math.abs(y - start[1])].map(Math.round);
+    const i = state.video.info;
+    if (drag.type === "draw") {
+      const [sx, sy] = drag.startPt;
+      state.roi = [Math.min(x, sx), Math.min(y, sy), Math.abs(x - sx), Math.abs(y - sy)].map(Math.round);
+    } else if (drag.type === "move") {
+      const [ox, oy, ow, oh] = drag.startRoi;
+      const dx = x - drag.startPt[0], dy = y - drag.startPt[1];
+      const nx = Math.max(0, Math.min(i.width - ow, Math.round(ox + dx)));
+      const ny = Math.max(0, Math.min(i.height - oh, Math.round(oy + dy)));
+      state.roi = [nx, ny, ow, oh];
+    } else if (drag.type === "resize") {
+      let [x0, y0, w0, h0] = drag.startRoi;
+      let x1 = x0 + w0, y1 = y0 + h0;
+      const d = drag.dir;
+      const minSz = 16;
+      if (d.includes("w")) x0 = Math.min(x1 - minSz, Math.max(0, Math.round(x)));
+      if (d.includes("e")) x1 = Math.max(x0 + minSz, Math.min(i.width, Math.round(x)));
+      if (d.includes("n")) y0 = Math.min(y1 - minSz, Math.max(0, Math.round(y)));
+      if (d.includes("s")) y1 = Math.max(y0 + minSz, Math.min(i.height, Math.round(y)));
+      state.roi = [x0, y0, x1 - x0, y1 - y0];
+    }
     syncRoi();
   });
   stage.addEventListener("pointerup", () => {
-    if (start && (state.roi[2] < 8 || state.roi[3] < 8)) {
-      // a click rather than a drag: make a small box that stays inside the frame
+    if (drag && drag.type === "draw" && (state.roi[2] < 8 || state.roi[3] < 8)) {
       const i = state.video.info;
-      const w = Math.min(Math.max(state.roi[2], 40), i.width), h = Math.min(Math.max(state.roi[3], 40), i.height);
+      const w = Math.min(Math.max(state.roi[2], 48), i.width), h = Math.min(Math.max(state.roi[3], 48), i.height);
       state.roi = [Math.min(state.roi[0], i.width - w), Math.min(state.roi[1], i.height - h), w, h];
       syncRoi();
     }
-    start = null;
+    drag = null;
   });
   window.addEventListener("resize", drawBox);
 })();
 
 // ------------------------------------------------------------------- tabs --
+function activeVideos() {
+  return $("compare-wrap").hidden ? [$("out-video")] : [$("vid-fb"), $("vid-lk")];
+}
+
 function showTab(which) {
   $("tab-setup").classList.toggle("active", which === "setup");
   $("tab-result").classList.toggle("active", which === "result");
   $("pane-setup").hidden = which !== "setup";
   $("pane-result").hidden = which !== "result";
-  const vid = $("out-video");
-  if (which === "result") vid.play().catch(() => {});
-  else vid.pause();
+  for (const vid of activeVideos()) {
+    if (which === "result") vid.play().catch(() => {});
+    else vid.pause();
+  }
   if (which === "setup") requestAnimationFrame(drawBox);
 }
 $("tab-setup").onclick = () => showTab("setup");
@@ -193,7 +300,7 @@ $("file").onchange = async (e) => {
 };
 
 // -------------------------------------------------------------------- run --
-$("run").onclick = async () => {
+async function startAnalysis() {
   const fps = state.video.info.fps;
   const startS = Math.max(0, Number($("start").value) || 0);
   const endS = $("end").value ? Number($("end").value) : null;
@@ -202,8 +309,13 @@ $("run").onclick = async () => {
     $("advanced").open = true;
     return;
   }
+  const compare = state.mode === "compare";
+  const flowMethod = compare ? "farneback" : state.mode;
   const opts = {
     roi: state.roi,
+    flow_method: flowMethod,
+    flow_viz: $("flow-viz").value,
+    compare,
     detector: $("detector").value,
     tracking: $("tracking").checked,
     start: Math.round(startS * fps),
@@ -213,7 +325,7 @@ $("run").onclick = async () => {
     looking_down: $("looking-down").checked,
   };
   clearResults();
-  setBusy(true, "Starting …");
+  setBusy(true, compare ? "Comparing Farnebäck & Lucas–Kanade …" : "Starting …");
   try {
     const res = await fetch("/api/run", {
       method: "POST",
@@ -224,15 +336,18 @@ $("run").onclick = async () => {
     if (!res.ok) throw new Error(data.error);
     poll(data.job, state.video.id);
   } catch (err) {
-    $("run").textContent = "Analyse";
     setBusy(false, "Something went wrong: " + err.message);
   }
-};
+}
+
+$("run").onclick = () => startAnalysis();
 
 function setBusy(busy, msg) {
   state.busy = busy;
   $("run").disabled = busy;
-  if (busy) $("run").textContent = "Analysing …";
+  document.querySelectorAll("#mode-switch .seg-btn").forEach((b) => { b.disabled = busy; });
+  $("setup-frame").disabled = busy;
+  $("run").textContent = busy ? "Analysing …" : (MODE_INFO[state.mode] || MODE_INFO.farneback).btn;
   $("progress").hidden = !busy;
   $("busy").hidden = !busy;
   $("stage").classList.toggle("locked", busy);
@@ -250,11 +365,9 @@ async function poll(jobId, videoId) {
     $("progress").firstElementChild.style.width = pct + "%";
     if (job.status === "done") {
       setBusy(false, "");
-      $("run").textContent = "Analyse again";
       return showResults(job);
     }
     if (job.status === "error") {
-      $("run").textContent = "Analyse";
       return setBusy(false, "Something went wrong: " + job.error);
     }
     const msg = job.status === "encoding" ? "Making the result video …"
@@ -262,7 +375,6 @@ async function poll(jobId, videoId) {
     $("busy-text").textContent = msg;
     setTimeout(() => poll(jobId, videoId), 400);
   } catch (err) {
-    $("run").textContent = "Analyse";
     setBusy(false, "Something went wrong: " + err.message);
   }
 }
@@ -357,24 +469,69 @@ function buildStory(s) {
 function clearResults() {
   charts.list = [];
   $("charts").innerHTML = "";
+  $("compare-box").innerHTML = "";
+  $("compare-box").hidden = true;
   $("results").hidden = true;
   $("graphs").hidden = true;
   $("tabs").hidden = true;
-  const vid = $("out-video");
-  vid.pause();
-  vid.removeAttribute("src");
+  for (const vid of [$("out-video"), $("vid-fb"), $("vid-lk")]) {
+    vid.pause();
+    vid.removeAttribute("src");
+  }
+  $("out-video").hidden = false;
+  $("compare-wrap").hidden = true;
   showTab("setup");
+}
+
+function renderComparison(c) {
+  if (!c || !c.farneback || !c.lucas_kanade) return "";
+  const fb = c.farneback, lk = c.lucas_kanade;
+  const fmt = (v, u = "", d = 1) => (has(v) ? `${num(v, d)}${u}` : "—");
+  const pills = [];
+  if (has(c.direction_diff_deg)) pills.push(`<span class="compare-pill">Direction Δ <b>${num(c.direction_diff_deg, 1)}°</b></span>`);
+  if (has(c.speed_ratio)) pills.push(`<span class="compare-pill">LK runtime speed <b>${num(c.speed_ratio, 2)}×</b></span>`);
+  if (has(fb.median_magnitude_px_per_step) && has(lk.median_magnitude_px_per_step)) {
+    const dv = Math.abs(fb.median_magnitude_px_per_step - lk.median_magnitude_px_per_step);
+    pills.push(`<span class="compare-pill">|v| Δ <b>${num(dv, 2)} px</b></span>`);
+  }
+  return `<div class="compare-head">Farnebäck vs. Lucas–Kanade</div>
+    <table class="compare-table">
+      <tr><th>Metric</th><th>Farnebäck</th><th>Lucas–Kanade</th></tr>
+      <tr><td>Rate</td><td>${fmt(fb.processing_steps_per_s, " st/s")}</td><td>${fmt(lk.processing_steps_per_s, " st/s")}</td></tr>
+      <tr><td>Time</td><td>${fmt(fb.processing_time_s, " s", 2)}</td><td>${fmt(lk.processing_time_s, " s", 2)}</td></tr>
+      <tr><td>Direction</td><td>${fmt(fb.mean_direction_deg, "°")}</td><td>${fmt(lk.mean_direction_deg, "°")}</td></tr>
+      <tr><td>Jitter</td><td>${fmt(fb.direction_jitter_deg, "°")}</td><td>${fmt(lk.direction_jitter_deg, "°")}</td></tr>
+      <tr><td>Median |v|</td><td>${fmt(fb.median_magnitude_px_per_step, " px", 2)}</td><td>${fmt(lk.median_magnitude_px_per_step, " px", 2)}</td></tr>
+      <tr><td>Plume seen</td><td>${fmt(fb.plume_present_percent, "%")}</td><td>${fmt(lk.plume_present_percent, "%")}</td></tr>
+    </table>
+    ${pills.length ? `<div class="compare-note">${pills.join("")}</div>` : ""}`;
 }
 
 function showResults(job) {
   const s = job.summary, f = job.files;
   $("tiles").innerHTML = buildTiles(s);
+  const cmp = renderComparison(job.comparison);
+  $("compare-box").innerHTML = cmp;
+  $("compare-box").hidden = !cmp;
   $("story").innerHTML = buildStory(s);
   $("legend-closer").hidden = !(s.approach && s.approach.detected);
   $("results").hidden = false;
   $("dl-csv").href = f.csv + "?download";
   $("v-desc").hidden = true;
-  if (f.video) {
+  if (f.farneback_video && f.lucas_kanade_video && job.comparison) {
+    const q = "?t=" + job.id;
+    $("out-video").hidden = true;
+    $("compare-wrap").hidden = false;
+    $("vid-fb").src = f.farneback_video + q;
+    $("vid-lk").src = f.lucas_kanade_video + q;
+    const fb = job.comparison.farneback, lk = job.comparison.lucas_kanade;
+    $("fb-badge").textContent = has(fb.processing_steps_per_s) ? `${num(fb.processing_steps_per_s, 1)} st/s` : "";
+    $("lk-badge").textContent = has(lk.processing_steps_per_s) ? `${num(lk.processing_steps_per_s, 1)} st/s` : "";
+    $("tabs").hidden = false;
+    showTab("result");
+  } else if (f.video) {
+    $("compare-wrap").hidden = true;
+    $("out-video").hidden = false;
     $("out-video").src = f.video + "?t=" + job.id;
     $("tabs").hidden = false;
     showTab("result");
@@ -557,21 +714,46 @@ function bindChart(c) {
     if ($("tabs").hidden) return;
     const k = indexAt(c, e.clientX);
     showTab("result");
-    const vid = $("out-video");
-    vid.currentTime = (k * charts.step) / charts.fps + 0.001;
-    vid.pause();
+    const t = (k * charts.step) / charts.fps + 0.001;
+    for (const vid of activeVideos()) {
+      vid.currentTime = t;
+      vid.pause();
+    }
     $("setup").scrollIntoView({ behavior: "smooth", block: "start" });
   });
 }
 
-$("out-video").addEventListener("timeupdate", () => {
+function updatePlayhead(vid) {
   if (!charts.list.length || !charts.rows.length) return;
-  const k = Math.min(charts.rows.length - 1, Math.round(($("out-video").currentTime * charts.fps) / charts.step));
+  const k = Math.min(charts.rows.length - 1, Math.round((vid.currentTime * charts.fps) / charts.step));
   for (const o of charts.list) {
     const ph = o.g.svg.querySelector(".playhead");
     ph.setAttribute("x1", o.g.x(k)); ph.setAttribute("x2", o.g.x(k));
   }
-});
+}
+
+$("out-video").addEventListener("timeupdate", () => updatePlayhead($("out-video")));
+$("vid-fb").addEventListener("timeupdate", () => updatePlayhead($("vid-fb")));
+
+(() => {
+  let syncing = false;
+  const sync = (src, dst) => {
+    src.addEventListener("play", () => { if (!syncing) { syncing = true; dst.play().catch(() => {}); syncing = false; } });
+    src.addEventListener("pause", () => { if (!syncing) { syncing = true; dst.pause(); syncing = false; } });
+    src.addEventListener("seeked", () => {
+      if (!syncing && Math.abs(dst.currentTime - src.currentTime) > 0.08) {
+        syncing = true; dst.currentTime = src.currentTime; syncing = false;
+      }
+    });
+  };
+  sync($("vid-fb"), $("vid-lk"));
+  sync($("vid-lk"), $("vid-fb"));
+  $("compare-play").onclick = () => {
+    const fb = $("vid-fb");
+    if (fb.paused) fb.play().catch(() => {});
+    else fb.pause();
+  };
+})();
 
 let resizeTimer;
 window.addEventListener("resize", () => {

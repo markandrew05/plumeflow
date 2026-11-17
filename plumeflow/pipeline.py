@@ -15,9 +15,9 @@ import pandas as pd
 from .calibration import Calibrator
 from .config import AnalysisConfig, Rect
 from .detection import AlwaysPresent, PresenceGate, build_detector
-from .flow import (HIST_BINS, MAX_MODES, NAN_STATS, circular_mean_deg, direction_histogram,
-                   direction_jitter, farneback, histogram_modes, phase_shift, summarise_flow,
-                   texture_strength, to_gray)
+from .flow import (HIST_BINS, MAX_MODES, NAN_STATS, circular_mean_deg, compute_flow,
+                   direction_histogram, direction_jitter, histogram_modes, phase_shift,
+                   summarise_flow, texture_strength, to_gray)
 from .tracking import PlumeTracker
 from .video import (VideoInfo, clamp_rect, get_frame, iter_frames, preview_with_grid,
                     read_video_info, rect_mask)
@@ -45,8 +45,11 @@ def _crop(a, r: Rect):
 
 def _moving_ash_fraction(a, b, detector, ignore, box, cfg) -> float:
     ga, gb = to_gray(a, cfg.blur_ksize), to_gray(b, cfg.blur_ksize)
-    fl = farneback(_crop(ga, box), _crop(gb, box), cfg.flow)
+    fl = compute_flow(_crop(ga, box), _crop(gb, box), cfg)
     moving = np.hypot(fl[..., 0], fl[..., 1]) > cfg.motion_threshold
+    if cfg.flow_method == "lucas_kanade":
+        k_sp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+        moving = cv2.dilate(moving.astype(np.uint8), k_sp) > 0
     ash = _crop(detector.mask(b, ignore), box) > 0
     return float((ash & moving & (_crop(ignore, box) == 0)).mean())
 
@@ -102,8 +105,8 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
     cal = Calibrator(cfg.calibration, info.fps, cfg.frame_step)
     log.info("video %s: %dx%d -> %dx%d, %.2f fps, %d frames", video_path, info.width, info.height,
              W, H, info.fps, info.frame_count)
-    log.info("detector=%s tracking=%s calibration(time=%s, space=%s)", d.method, bool(tracker),
-             cal.is_real_time, cal.has_space)
+    log.info("flow=%s detector=%s tracking=%s calibration(time=%s, space=%s)", cfg.flow_method,
+             d.method, bool(tracker), cal.is_real_time, cal.has_space)
 
     writer = None
     video_out = os.path.join(out_dir, "annotated.mp4")
@@ -117,13 +120,19 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
     except StopIteration:
         raise ValueError("No frames in the requested range")
     prev_gray = to_gray(prev, cfg.blur_ksize)
-    pad = cfg.flow.winsize * 2
+    win = cfg.lk.win_size if cfg.flow_method == "lucas_kanade" else cfg.flow.winsize
+    pad = win * 2
     n_total = max(1, (end - cfg.start_frame) // cfg.frame_step)
     rows = []
     run_hist = np.zeros(HIST_BINS)
     dtrack = DirectionTracker.for_step(cfg.frame_step)
     watcher = ApproachWatcher(H) if cfg.looking_down else None
     top_was_clipped = False
+    absent_steps = 0
+    prev_top_y = np.nan
+    col_rise_px = 0.0
+    is_sparse = cfg.flow_method == "lucas_kanade"
+    k_sparse = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21)) if is_sparse else None
     t0 = time.perf_counter()
 
     for k, (idx, frame) in enumerate(frames):
@@ -140,7 +149,7 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
         # flow on a padded window around the box
         wx0, wy0 = max(0, bx - pad), max(0, by - pad)
         wx1, wy1 = min(W, bx + bw + pad), min(H, by + bh + pad)
-        flow_win = farneback(prev_gray[wy0:wy1, wx0:wx1], gray[wy0:wy1, wx0:wx1], cfg.flow)
+        flow_win = compute_flow(prev_gray[wy0:wy1, wx0:wx1], gray[wy0:wy1, wx0:wx1], cfg)
         flow_win[..., 0] -= cam_dx
         flow_win[..., 1] -= cam_dy
         flow_box = flow_win[by - wy0:by - wy0 + bh, bx - wx0:bx - wx0 + bw]
@@ -149,36 +158,18 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
         # sky and text cannot trigger it)
         if ash is not None:
             moving = np.hypot(flow_box[..., 0], flow_box[..., 1]) > cfg.motion_threshold
+            if is_sparse:
+                moving = cv2.dilate(moving.astype(np.uint8), k_sparse) > 0
             ash_fraction = float(((_crop(ash, box) > 0) & moving & (_crop(ignore, box) == 0)).mean())
         else:
             ash_fraction = 1.0
         present = gate.update(ash_fraction)
 
-        if present:
-            valid = _crop(ignore, box) == 0
-            stats = summarise_flow(
-                flow_box, cfg.motion_threshold,
-                texture_strength(_crop(prev_gray, box)), cfg.texture_threshold,
-                _crop(ash, box) if (ash is not None and d.stats_on_ash_only) else None,
-                valid)
-            # steady directions: replace the frame-by-frame ones with the
-            # tracked ones so arrows and dir* columns don't flicker
-            modes = dtrack.update(flow_box, stats["_sel"], (bx, by))
-            stats["_modes"] = [dict(m, cx=m["cx"] - bx, cy=m["cy"] - by) for m in modes]
-            stats["n_directions"] = len(modes)
-            for i in range(1, MAX_MODES + 1):
-                m = modes[i - 1] if i <= len(modes) else None
-                for key in ("deg", "share", "speed_px"):
-                    stats[f"dir{i}_{key}"] = m[key] if m else np.nan
-        else:
-            stats = dict(NAN_STATS)
-            dtrack.reset()
-
         state = None
         if tracker is not None:
             if present:
-                state = tracker.update(ash, flow_win, (wx0, wy0))
-            else:
+                state = tracker.update(ash, flow_win, (wx0, wy0), sparse=is_sparse)
+            elif absent_steps + 1 >= cfg.tracking.lost_after:
                 tracker.reset()
         top_y, top_x = np.nan, np.nan
         if state is not None and state.tracked:
@@ -200,6 +191,58 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
             top_clipped = top_was_clipped = True
         elif not present:
             top_was_clipped = False
+
+        if present:
+            absent_steps = 0
+            if not np.isnan(top_y) and not np.isnan(prev_top_y) and not top_clipped:
+                dh = max(0.0, prev_top_y - top_y)
+                if dh > 0:
+                    col_rise_px = 0.65 * col_rise_px + 0.35 * dh if col_rise_px > 0 else dh
+            elif top_clipped and col_rise_px > 0:
+                col_rise_px *= 0.992
+            if not np.isnan(top_y):
+                prev_top_y = top_y
+
+            ash_box = (_crop(tracker.region, box).astype(np.uint8) * 255
+                       if (tracker is not None and tracker.region is not None)
+                       else (_crop(ash, box) if ash is not None else None))
+
+            if col_rise_px > cfg.motion_threshold and ash_box is not None and not cfg.looking_down:
+                rx0, _, rw, _ = roi
+                sx0, sx1 = max(0, rx0 - bx), min(bw, rx0 + rw - bx)
+                if sx1 > sx0:
+                    stem_mag = np.hypot(flow_box[:, sx0:sx1, 0], flow_box[:, sx0:sx1, 1])
+                    stem_sel = (ash_box[:, sx0:sx1] > 0) & (
+                        stem_mag > (1e-6 if is_sparse else cfg.motion_threshold)
+                    )
+                    if stem_sel.any():
+                        med_up = float(np.median(-flow_box[:, sx0:sx1, 1][stem_sel]))
+                        if med_up < 0.5 * col_rise_px:
+                            fy_stem = flow_box[:, sx0:sx1, 1]
+                            fy_stem[stem_sel] = np.minimum(fy_stem[stem_sel], -col_rise_px)
+
+            valid = _crop(ignore, box) == 0
+            stats = summarise_flow(
+                flow_box, cfg.motion_threshold,
+                texture_strength(_crop(prev_gray, box)), cfg.texture_threshold,
+                ash_box if (ash is not None and d.stats_on_ash_only) else None,
+                valid)
+            # steady directions: replace the frame-by-frame ones with the
+            # tracked ones so arrows and dir* columns don't flicker
+            modes = dtrack.update(flow_box, stats["_sel"], (bx, by))
+            stats["_modes"] = [dict(m, cx=m["cx"] - bx, cy=m["cy"] - by) for m in modes]
+            stats["n_directions"] = len(modes)
+            for i in range(1, MAX_MODES + 1):
+                m = modes[i - 1] if i <= len(modes) else None
+                for key in ("deg", "share", "speed_px"):
+                    stats[f"dir{i}_{key}"] = m[key] if m else np.nan
+        else:
+            absent_steps += 1
+            stats = dict(NAN_STATS)
+            if absent_steps >= cfg.tracking.lost_after:
+                dtrack.reset()
+                prev_top_y = np.nan
+                col_rise_px = 0.0
 
         front_y, front_reg = np.nan, None
         if cfg.looking_down and present and ash is not None:
@@ -240,7 +283,8 @@ def analyze(video_path: str, cfg: AnalysisConfig, out_dir: str = "results",
             writer.write(annotate(frame, box, flow_box, stats, row, outline, ignore_regions, ref_roi,
                                   cfg.arrow_step, cfg.arrow_scale, cfg.motion_threshold,
                                   cfg.draw_ash_outline, simple=cfg.overlay == "simple",
-                                  front=(front_y, front_reg, approaching) if watcher else None))
+                                  front=(front_y, front_reg, approaching) if watcher else None,
+                                  flow_viz=cfg.flow_viz, flow_method=cfg.flow_method))
         prev_gray = gray
         if progress:
             progress(k + 1, n_total)
@@ -389,6 +433,7 @@ def summarise(res: AnalysisResult, cal: Optional[Calibrator] = None) -> dict:
         "seconds_per_step": round(cal.seconds_per_step, 4),
         "time_base": "real (calibrated)" if cal.is_real_time else "video",
         "initial_roi_xywh": list(cfg.roi),
+        "flow_method": cfg.flow_method,
         "detector": cfg.detection.method,
         "tracking": bool(cfg.tracking.enabled and cfg.detection.method != "none"),
         "steps_total": len(df),

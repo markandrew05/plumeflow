@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>plumeflow</title>
-<link rel="stylesheet" href="app.css?v=4">
+<link rel="stylesheet" href="app.css?v=5">
 <link rel="icon" href="data:,">
 </head>
 <body>
@@ -71,16 +71,48 @@
           <div id="pane-setup">
             <div class="stage" id="stage">
               <img id="frame" alt="Video frame">
-              <div id="box" class="box" hidden><span>Vent ROI</span></div>
+              <div id="box" class="box" hidden>
+                <span class="box-tag">Vent ROI</span>
+                <span class="box-dims" id="box-dims"></span>
+                <i class="handle nw" data-dir="nw"></i>
+                <i class="handle n" data-dir="n"></i>
+                <i class="handle ne" data-dir="ne"></i>
+                <i class="handle e" data-dir="e"></i>
+                <i class="handle se" data-dir="se"></i>
+                <i class="handle s" data-dir="s"></i>
+                <i class="handle sw" data-dir="sw"></i>
+                <i class="handle w" data-dir="w"></i>
+              </div>
               <div id="busy" class="busy" hidden>
                 <div class="spinner"></div>
                 <div id="busy-text">Analysing …</div>
               </div>
             </div>
+            <div class="scrubber" id="scrubber">
+              <span class="small muted">Preview frame</span>
+              <input id="setup-frame" type="range" min="0" max="100" value="0">
+              <span id="setup-frame-label" class="small muted mono">0:00</span>
+            </div>
           </div>
 
           <div id="pane-result" hidden>
             <video id="out-video" controls muted playsinline loop></video>
+            <div id="compare-wrap" hidden>
+              <div class="compare-bar">
+                <button id="compare-play" class="ghost small">Play / Pause both</button>
+                <span class="small muted">Dense pixel grid (left) vs. sparse corner features (right)</span>
+              </div>
+              <div id="compare-videos" class="compare-videos">
+                <div class="compare-pane">
+                  <div class="compare-pane-head"><span>Farnebäck (dense)</span><span id="fb-badge" class="small muted"></span></div>
+                  <video id="vid-fb" controls muted playsinline loop></video>
+                </div>
+                <div class="compare-pane">
+                  <div class="compare-pane-head"><span>Lucas–Kanade (sparse)</span><span id="lk-badge" class="small muted"></span></div>
+                  <video id="vid-lk" controls muted playsinline loop></video>
+                </div>
+              </div>
+            </div>
             <ul class="legend small">
               <li><i class="sw green"></i>Tracked ash box</li>
               <li><i class="sw red"></i>Motion direction</li>
@@ -92,13 +124,33 @@
 
         <div class="panel card">
           <div class="step">
-            <div class="step-head">Vent region</div>
-            <p class="small muted">Drag on the frame to box the crater where ash exits.</p>
-            <button id="reset-box" class="link small" hidden>Reset to default</button>
+            <div class="step-head">1. Crater box (Vent ROI)</div>
+            <p class="small muted">Placed automatically. Drag or resize only if you want to adjust it.</p>
+            <div class="roi-row">
+              <span id="roi-readout" class="small muted mono"></span>
+              <div class="roi-actions">
+                <button id="auto-box" class="link small">Auto-detect</button>
+                <button id="reset-box" class="link small" hidden>Reset</button>
+              </div>
+            </div>
           </div>
 
           <div class="step">
-            <button id="run" class="primary wide">Analyse</button>
+            <div class="step-head">2. Optical flow method</div>
+            <div class="seg" id="mode-switch" role="tablist" aria-label="Optical flow method">
+              <button type="button" class="seg-btn active" data-mode="farneback">Farnebäck</button>
+              <button type="button" class="seg-btn" data-mode="lucas_kanade">Lucas–Kanade</button>
+              <button type="button" class="seg-btn" data-mode="compare">Compare</button>
+            </div>
+            <p id="mode-desc" class="small muted"></p>
+            <label class="field">Flow overlay
+              <select id="flow-viz">
+                <option value="summary">Summary arrow</option>
+                <option value="vectors">Local flow vectors</option>
+                <option value="hsv">HSV flow colour map</option>
+              </select>
+            </label>
+            <button id="run" class="primary wide">Analyse with Farnebäck</button>
             <div id="progress" class="progress" hidden><div></div></div>
             <div id="status" class="small muted status"></div>
           </div>
@@ -106,12 +158,13 @@
           <div id="results" class="results" hidden>
             <div class="step-head">Results</div>
             <div class="tiles" id="tiles"></div>
+            <div id="compare-box" class="compare-box" hidden></div>
             <p id="story" class="story"></p>
             <a id="dl-csv" class="download small" download>Download CSV</a>
           </div>
 
           <details class="advanced" id="advanced">
-            <summary>Options</summary>
+            <summary>More settings</summary>
             <div class="settings">
               <label>Ash detection
                 <select id="detector">
@@ -137,7 +190,7 @@
               <label class="check"><input id="looking-down" type="checkbox"> Camera looks down on crater
                 <span class="hint">Enable for elevated views over flat ground (e.g. Taal from the rim) to detect ash approaching the camera.</span></label>
               <label class="check"><input id="overlay-full" type="checkbox"> Technical overlay on video</label>
-              <button id="reset" class="ghost">Reset options</button>
+              <button id="reset" class="ghost">Reset settings</button>
             </div>
           </details>
         </div>
@@ -155,6 +208,6 @@
   </main>
 </div>
 
-<script src="app.js?v=3"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

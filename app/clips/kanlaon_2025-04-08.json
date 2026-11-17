@@ -28,7 +28,7 @@
   ],
   "max_width": 960,
   "blur_ksize": 5,
-  "frame_step": 3,
+  "frame_step": 8,
   "start_frame": 0,
   "end_frame": null,
   "flow": {
@@ -71,7 +71,7 @@
   },
   "tracking": {
     "enabled": true,
-    "growth_px": 3,
+    "growth_px": 8,
     "min_fragment_px": 40,
     "min_motion": 0.05,
     "min_motion_fraction": 0.3,
@@ -80,7 +80,7 @@
     "padding": 0.08,
     "smoothing": 0.35,
     "max_side_step": 0.12,
-    "max_side_step_px": 12,
+    "max_side_step_px": 16,
     "min_size": [
       40,
       40

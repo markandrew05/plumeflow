@@ -10,7 +10,7 @@ All motion is apparent image motion (pixels) unless a Calibration is given.
 """
 from .calibration import Calibrator
 from .config import (AnalysisConfig, Calibration, DetectionConfig, FarnebackParams,
-                     TrackingConfig)
+                     LucasKanadeParams, TrackingConfig)
 from .detection import ColourModelAshDetector, HeuristicAshDetector, PresenceGate
 from .evaluation import (evaluate_against_labels, export_sample_frames, kymographs,
                          score_presence)

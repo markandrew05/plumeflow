@@ -90,18 +90,102 @@ def _label(img, text, org, scale=0.5, fg=(255, 255, 255), bg=(0, 0, 0)):
     return tw + 12, th + base + 8
 
 
-def _annotate_simple(frame, box, stats, row, ash_mask=None, front=None):
+def _draw_tracking_box(img, box, colour, present: bool = True):
+    """Draw a clean tracking box with corner brackets so it stands out from raw video."""
+    x, y, w, h = box
+    if w <= 0 or h <= 0:
+        return
+    cv2.rectangle(img, (x, y), (x + w, y + h), colour, 1, cv2.LINE_AA)
+    c_len = max(8, min(18, min(w, h) // 4))
+    t = 3 if present else 2
+    x2, y2 = x + w, y + h
+    for (cx, cy), (dx, dy) in (
+        ((x, y), (1, 1)),
+        ((x2, y), (-1, 1)),
+        ((x, y2), (1, -1)),
+        ((x2, y2), (-1, -1)),
+    ):
+        cv2.line(img, (cx, cy), (cx + dx * c_len, cy), colour, t, cv2.LINE_AA)
+        cv2.line(img, (cx, cy), (cx, cy + dy * c_len), colour, t, cv2.LINE_AA)
+
+
+def _draw_local_vectors(img, box, flow_box, arrow_step=20, arrow_scale=6.0,
+                        motion_threshold=0.3, flow_method="farneback"):
+    x, y, w, h = box
+    if flow_method == "lucas_kanade":
+        mag = np.hypot(flow_box[..., 0], flow_box[..., 1])
+        nz = (mag > 1e-6).astype(np.uint8)
+        n_lbl, _, stats_cc, centroids = cv2.connectedComponentsWithStats(nz)
+        for lbl in range(1, n_lbl):
+            cx, cy = int(round(centroids[lbl][0])), int(round(centroids[lbl][1]))
+            if not (0 <= cx < w and 0 <= cy < h):
+                continue
+            fx, fy = float(flow_box[cy, cx, 0]), float(flow_box[cy, cx, 1])
+            m = math.hypot(fx, fy)
+            p0 = (x + cx, y + cy)
+            if m < motion_threshold:
+                cv2.circle(img, p0, 2, (200, 200, 200), -1, cv2.LINE_AA)
+                continue
+            col = _angle_to_bgr(image_angle_deg(fx, fy))
+            cv2.circle(img, p0, 3, (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(img, p0, 2, col, -1, cv2.LINE_AA)
+            p1 = (int(p0[0] + fx * arrow_scale), int(p0[1] + fy * arrow_scale))
+            cv2.arrowedLine(img, p0, p1, col, 1, cv2.LINE_AA, tipLength=0.35)
+        return
+    s = max(4, int(arrow_step))
+    for yy in range(s // 2, h, s):
+        for xx in range(s // 2, w, s):
+            fx, fy = flow_box[yy, xx]
+            if math.hypot(fx, fy) < motion_threshold:
+                continue
+            p0 = (x + xx, y + yy)
+            p1 = (int(p0[0] + fx * arrow_scale), int(p0[1] + fy * arrow_scale))
+            cv2.arrowedLine(img, p0, p1, _angle_to_bgr(image_angle_deg(fx, fy)), 1,
+                            cv2.LINE_AA, tipLength=0.3)
+
+
+def _draw_flow_hsv(img, box, flow_box, motion_threshold=0.3, alpha=0.45):
+    """Blend an HSV colour-wheel optical flow map inside `box` (hue = direction, value = speed)."""
+    x, y, w, h = box
+    if w <= 0 or h <= 0:
+        return
+    fx, fy = flow_box[..., 0], flow_box[..., 1]
+    mag = np.hypot(fx, fy)
+    active = mag > motion_threshold
+    if not np.any(active):
+        return
+    ang = (np.degrees(np.arctan2(-fy, fx)) + 360.0) % 360.0
+    hsv = np.zeros((h, w, 3), dtype=np.uint8)
+    hsv[..., 0] = (ang / 2.0).astype(np.uint8) % 180
+    hsv[..., 1] = 220
+    hsv[..., 2] = np.clip(mag * 32.0, 0, 255).astype(np.uint8)
+    bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    roi = img[y:y + h, x:x + w]
+    blended = cv2.addWeighted(roi, 1.0 - alpha, bgr, alpha, 0)
+    roi[active] = blended[active]
+
+
+def _annotate_simple(frame, box, stats, row, ash_mask=None, front=None,
+                     flow_box=None, arrow_step=20, arrow_scale=6.0,
+                     motion_threshold=0.3, flow_viz="summary",
+                     flow_method="farneback"):
     """Plain overlay for non-specialists: outline, box, one arrow, short labels."""
     img = frame.copy()
     H, W = img.shape[:2]
     present = bool(row.get("plume_present", True))
     x, y, w, h = box
+    if present and flow_box is not None:
+        if flow_viz == "hsv":
+            _draw_flow_hsv(img, box, flow_box, motion_threshold)
+        elif flow_viz == "vectors":
+            _draw_local_vectors(img, box, flow_box, arrow_step, arrow_scale,
+                                motion_threshold, flow_method=flow_method)
     if ash_mask is not None and present:
         cnts, _ = cv2.findContours((ash_mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL,
                                    cv2.CHAIN_APPROX_SIMPLE)
         cv2.drawContours(img, cnts, -1, (255, 0, 255), 1, cv2.LINE_AA)
     colour = (60, 200, 70) if present else (170, 170, 170)
-    cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
+    _draw_tracking_box(img, box, colour, present)
     if present:
         _draw_direction_arrows(img, box, stats)
     closer = present and _draw_front(img, front)
@@ -135,10 +219,14 @@ def _annotate_simple(frame, box, stats, row, ash_mask=None, front=None):
 def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict, row: dict,
              ash_mask: Optional[np.ndarray] = None, ignore_regions=(), reference_roi=None,
              arrow_step: int = 20, arrow_scale: float = 6.0, motion_threshold: float = 0.3,
-             draw_ash: bool = True, simple: bool = False, front=None) -> np.ndarray:
+             draw_ash: bool = True, simple: bool = False, front=None,
+             flow_viz: str = "summary", flow_method: str = "farneback") -> np.ndarray:
     """`front` = (front_y, region, approaching) from the approach check, or None."""
     if simple:
-        return _annotate_simple(frame, box, stats, row, ash_mask if draw_ash else None, front)
+        return _annotate_simple(frame, box, stats, row, ash_mask if draw_ash else None, front,
+                                flow_box=flow_box, arrow_step=arrow_step,
+                                arrow_scale=arrow_scale, motion_threshold=motion_threshold,
+                                flow_viz=flow_viz, flow_method=flow_method)
     img = frame.copy()
     present = bool(row.get("plume_present", True))
     x, y, w, h = box
@@ -154,19 +242,14 @@ def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict
         cv2.rectangle(img, (rx, ry), (rx + rw, ry + rh), (255, 180, 0), 1)
 
     colour = (0, 255, 0) if present else (150, 150, 150)
-    cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
+    _draw_tracking_box(img, box, colour, present)
 
     if present and flow_box is not None:
-        s = arrow_step
-        for yy in range(s // 2, h, s):
-            for xx in range(s // 2, w, s):
-                fx, fy = flow_box[yy, xx]
-                if math.hypot(fx, fy) < motion_threshold:
-                    continue
-                p0 = (x + xx, y + yy)
-                p1 = (int(p0[0] + fx * arrow_scale), int(p0[1] + fy * arrow_scale))
-                cv2.arrowedLine(img, p0, p1, _angle_to_bgr(image_angle_deg(fx, fy)), 1,
-                                cv2.LINE_AA, tipLength=0.3)
+        if flow_viz == "hsv":
+            _draw_flow_hsv(img, box, flow_box, motion_threshold)
+        else:
+            _draw_local_vectors(img, box, flow_box, arrow_step, arrow_scale,
+                                motion_threshold, flow_method=flow_method)
         _draw_direction_arrows(img, box, stats, colour=(0, 0, 255), outline=(0, 0, 0))
         top = row.get("plume_top_y")
         if top is not None and not np.isnan(top):

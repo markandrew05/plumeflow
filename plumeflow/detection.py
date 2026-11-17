@@ -17,7 +17,7 @@ from typing import Iterable, Optional, Sequence
 import cv2
 import numpy as np
 
-from .config import DetectionConfig, Rect
+from .config import DetectionConfig
 
 
 _OPEN_K = np.ones((3, 3), np.uint8)

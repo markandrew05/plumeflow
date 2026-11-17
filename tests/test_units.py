@@ -7,10 +7,10 @@ import pytest
 from plumeflow import (AnalysisConfig, Calibration, Calibrator, DetectionConfig, PlumeTracker,
                        PresenceGate, TrackingConfig, angular_error, circular_mean_deg,
                        direction_jitter, image_angle_deg)
-from plumeflow.config import FarnebackParams
+from plumeflow.config import FarnebackParams, LucasKanadeParams
 from plumeflow.detection import ColourModelAshDetector, HeuristicAshDetector
 from plumeflow.evaluation import parse_label
-from plumeflow.flow import direction_modes, farneback, histogram_modes, summarise_flow
+from plumeflow.flow import compute_flow, direction_modes, farneback, histogram_modes, lucas_kanade, summarise_flow
 
 
 # ----------------------------------------------------------------- config --
@@ -70,6 +70,41 @@ def test_farneback_recovers_known_translation():
     assert s["dx_px"] == pytest.approx(1.5, abs=0.15)
     assert s["vertical_up_px"] == pytest.approx(2.0, abs=0.15)
     assert s["direction_deg"] == pytest.approx(image_angle_deg(1.5, -2.0), abs=3)
+
+
+def test_lucas_kanade_recovers_known_translation():
+    rng = np.random.default_rng(1)
+    import cv2
+    img = cv2.GaussianBlur((rng.random((200, 260)) * 255).astype(np.uint8), (0, 0), 2)
+    M = np.float32([[1, 0, 2.0], [0, 1, -1.5]])
+    moved = cv2.warpAffine(img, M, (260, 200), borderMode=cv2.BORDER_REFLECT)
+    flow = lucas_kanade(img, moved, LucasKanadeParams())
+    s = summarise_flow(flow[30:-30, 30:-30], 0.3)
+    assert s["dx_px"] == pytest.approx(2.0, abs=0.25)
+    assert s["vertical_up_px"] == pytest.approx(1.5, abs=0.25)
+    assert s["direction_deg"] == pytest.approx(image_angle_deg(2.0, -1.5), abs=5)
+
+
+def test_compute_flow_dispatches_and_validates():
+    cfg = AnalysisConfig(flow_method="lucas_kanade")
+    cfg.validate()
+    a = np.zeros((40, 40), np.uint8)
+    assert compute_flow(a, a, cfg).shape == (40, 40, 2)
+    with pytest.raises(ValueError):
+        AnalysisConfig(flow_method="unknown").validate()
+    with pytest.raises(ValueError):
+        AnalysisConfig(flow_viz="unknown").validate()
+
+
+def test_annotate_flow_viz_modes():
+    from plumeflow.visualize import annotate
+    frame = np.zeros((60, 80, 3), np.uint8)
+    flow_box = np.full((30, 40, 2), 2.0, np.float32)
+    stats = {"dx_px": 2.0, "dy_px": 2.0, "vertical_up_px": -2.0, "median_mag_px": 2.8, "direction_deg": 315.0}
+    row = {"frame": 1, "time_s": 0.1, "plume_present": True}
+    for mode in ("summary", "vectors", "hsv"):
+        out = annotate(frame, (10, 10, 40, 30), flow_box, stats, row, simple=True, flow_viz=mode)
+        assert out.shape == frame.shape
 
 
 def test_summarise_prefers_ash_pixels_and_respects_valid_mask():

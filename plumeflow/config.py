@@ -27,6 +27,15 @@ class FarnebackParams:
 
 
 @dataclass
+class LucasKanadeParams:
+    max_corners: int = 400
+    quality_level: float = 0.01
+    min_distance: int = 8
+    win_size: int = 21
+    max_level: int = 3
+
+
+@dataclass
 class DetectionConfig:
     """Ash detection and the "plume present" check.
 
@@ -117,7 +126,9 @@ class AnalysisConfig:
     start_frame: int = 0
     end_frame: Optional[int] = None
 
+    flow_method: str = "farneback"          # "farneback" (dense) or "lucas_kanade" (sparse)
     flow: FarnebackParams = field(default_factory=FarnebackParams)
+    lk: LucasKanadeParams = field(default_factory=LucasKanadeParams)
     motion_threshold: float = 0.3          # px per analysed step
     texture_threshold: float = 4.0         # grey levels / px
     smooth_window: int = 9
@@ -131,6 +142,7 @@ class AnalysisConfig:
     arrow_step: int = 20
     arrow_scale: float = 6.0
     overlay: str = "full"               # "full" (all numbers) or "simple" (plain labels)
+    flow_viz: str = "summary"           # "summary", "vectors", or "hsv"
     # the camera looks DOWN on a vent on flat ground (e.g. a crater lake seen
     # from the rim): enables the "coming towards the camera" check
     looking_down: bool = False
@@ -159,8 +171,12 @@ class AnalysisConfig:
             raise ValueError("frame_step must be >= 1")
         if self.end_frame is not None and self.end_frame <= self.start_frame:
             raise ValueError("end_frame must be greater than start_frame")
+        if self.flow_method not in ("farneback", "lucas_kanade"):
+            raise ValueError(f"unknown flow_method {self.flow_method!r}")
         if self.overlay not in ("full", "simple"):
             raise ValueError(f"unknown overlay {self.overlay!r}")
+        if self.flow_viz not in ("summary", "vectors", "hsv"):
+            raise ValueError(f"unknown flow_viz {self.flow_viz!r}")
         if self.detection.method not in ("none", "heuristic", "colour"):
             raise ValueError(f"unknown detection method {self.detection.method!r}")
         if self.detection.method == "colour" and (
@@ -195,6 +211,7 @@ def _from_dict(cls, d):
     return cls(**kwargs)
 
 
-_NESTED = {"flow": FarnebackParams, "detection": DetectionConfig,
-           "tracking": TrackingConfig, "calibration": Calibration}
+_NESTED = {"flow": FarnebackParams, "lk": LucasKanadeParams,
+           "detection": DetectionConfig, "tracking": TrackingConfig,
+           "calibration": Calibration}
 _TUPLES = {"roi", "min_size"}
