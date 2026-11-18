@@ -97,11 +97,11 @@
     "seconds_per_frame": 0.676,
     "clock_ref_frame": 90,
     "clock_ref_time": "2026-10-30 11:54:57",
-    "distance_m": 12000,
-    "horizon_y": 242,
-    "ref_y": 150,
-    "ref_height_m": 2313,
-    "vent_height_m": 2313
+    "distance_m": null,
+    "horizon_y": null,
+    "ref_y": null,
+    "ref_height_m": null,
+    "vent_height_m": null
   },
   "write_video": true,
   "draw_ash_outline": true,

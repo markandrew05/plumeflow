@@ -22,6 +22,7 @@
     110,
     90
   ],
+  "flow_method": "farneback",
   "detector": "colour",
   "tracking": true,
   "steps_total": 299,
@@ -30,23 +31,44 @@
   "first_plume_frame": 122,
   "first_plume_time_s": 4.0707,
   "first_plume_clock": "11:54:38",
-  "median_dx_px_per_step": -0.514,
-  "median_up_px_per_step": 0.098,
-  "median_magnitude_px_per_step": 0.556,
-  "mean_direction_deg": 170.1,
-  "direction_jitter_deg": 6.61,
+  "median_dx_px_per_step": -0.517,
+  "median_up_px_per_step": 0.739,
+  "median_magnitude_px_per_step": 1.084,
+  "mean_direction_deg": 129.2,
+  "direction_jitter_deg": 3.93,
   "mean_ash_fraction_when_present": 0.202,
   "median_top_rise_px_per_s": 0.53,
-  "processing_time_s": 4.71,
-  "processing_steps_per_s": 63.4,
+  "processing_time_s": 3.78,
+  "processing_steps_per_s": 79.2,
   "metres_per_pixel": 24.84,
-  "median_speed_m_s": 10.22,
-  "median_dx_m_s": -9.45,
-  "median_up_m_s": 1.798,
+  "median_speed_m_s": 19.914,
+  "median_dx_m_s": -9.496,
+  "median_up_m_s": 13.58,
   "max_plume_top_m_above_vent": 4256.0,
   "plume_top_left_frame": true,
   "plume_top_left_frame_clock": "11:57:21",
   "median_top_rise_m_s": 15.853,
+  "direction_pattern": "changed_over_time",
+  "directions": [
+    {
+      "deg": 112.2,
+      "share": 0.565,
+      "from_frame": 154,
+      "from_label": "11:54:59"
+    },
+    {
+      "deg": 172.1,
+      "share": 0.435,
+      "from_frame": 414,
+      "from_label": "11:57:55"
+    }
+  ],
+  "multi_direction_percent": 3.3,
+  "median_direction_spread": 0.041,
+  "approach": {
+    "checked": false,
+    "detected": false
+  },
   "presence_thresholds": {
     "on": 0.0611,
     "off": 0.0374,
@@ -55,5 +77,46 @@
   "top_passed_3000m_clock": "11:56:08",
   "cloud_only_direction_deg": 167.9,
   "phivolcs_reference": "plume ~3,000 m above crater, drifting WSW; onset ~11:53 PHT",
-  "camera_geometry": "Lignon Hill, 12 km SSE of summit; screen-left = WSW"
+  "camera_geometry": "Lignon Hill, 12 km SSE of summit; screen-left = WSW",
+  "calibration_points": {
+    "distance_m": 12000,
+    "summit": [
+      335,
+      150
+    ],
+    "summit_elev_m": 2462,
+    "foot": [
+      130,
+      242
+    ],
+    "foot_elev_m": 149
+  },
+  "uncalibrated": {
+    "mean_direction_deg": 129.2,
+    "direction_jitter_deg": 3.93,
+    "first_plume_clock": "11:54:38",
+    "plume_present_percent": 90.0,
+    "median_dx_px_per_step": -0.517,
+    "median_up_px_per_step": 0.739
+  },
+  "lucas_kanade": {
+    "mean_direction_deg": 125.4,
+    "direction_jitter_deg": 3.83,
+    "median_dx_m_s": -8.874,
+    "max_plume_top_m_above_vent": 4256.0,
+    "median_top_rise_m_s": 15.853,
+    "processing_steps_per_s": 114.7
+  },
+  "auto_markers": {
+    "confidence": "low",
+    "summit": [
+      315,
+      150
+    ],
+    "foot": [
+      155,
+      214
+    ],
+    "metres_per_pixel": 35.7028778034557
+  }
 }

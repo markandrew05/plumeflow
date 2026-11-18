@@ -31,6 +31,7 @@
   "frame_step": 2,
   "start_frame": 60,
   "end_frame": 660,
+  "flow_method": "farneback",
   "flow": {
     "pyr_scale": 0.5,
     "levels": 4,
@@ -38,6 +39,13 @@
     "iterations": 3,
     "poly_n": 7,
     "poly_sigma": 1.5
+  },
+  "lk": {
+    "max_corners": 400,
+    "quality_level": 0.01,
+    "min_distance": 8,
+    "win_size": 21,
+    "max_level": 3
   },
   "motion_threshold": 0.3,
   "texture_threshold": 4.0,
@@ -100,14 +108,17 @@
     "seconds_per_frame": 0.676,
     "clock_ref_frame": 150,
     "clock_ref_time": "2026-10-30 11:54:57",
-    "distance_m": 12000,
-    "horizon_y": 242,
-    "ref_y": 150,
-    "ref_height_m": 2313,
-    "vent_height_m": 2313
+    "distance_m": 12000.0,
+    "horizon_y": 242.0,
+    "ref_y": 150.0,
+    "ref_height_m": 2313.0,
+    "vent_height_m": 2313.0
   },
   "write_video": true,
   "draw_ash_outline": true,
   "arrow_step": 20,
-  "arrow_scale": 6.0
+  "arrow_scale": 6.0,
+  "overlay": "full",
+  "flow_viz": "summary",
+  "looking_down": false
 }

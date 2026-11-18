@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>plumeflow</title>
-<link rel="stylesheet" href="app.css?v=5">
+<link rel="stylesheet" href="app.css?v=17">
 <link rel="icon" href="data:,">
 </head>
 <body>
@@ -30,14 +30,13 @@
     <section id="empty" class="welcome">
       <div class="welcome-head">
         <h1>See where the ash goes</h1>
-        <p>Pick a recording on the left or upload your own. plumeflow tracks the ash
-          column to measure drift direction, speed and plume-top height.</p>
+        <p>Pick a recording or upload your own. plumeflow tracks the ash and shows which way it moves.</p>
       </div>
       <ol class="how">
         <li>
           <span class="how-n">01</span>
           <b>Select footage</b>
-          <span>Four calibrated eruption clips are ready to go.</span>
+          <span>Four eruption clips are ready.</span>
         </li>
         <li>
           <span class="how-n">02</span>
@@ -47,7 +46,7 @@
         <li>
           <span class="how-n">03</span>
           <b>Run analysis</b>
-          <span>Get an annotated video, summary and charts.</span>
+          <span>Video, summary and charts.</span>
         </li>
       </ol>
     </section>
@@ -62,19 +61,19 @@
       </div>
 
       <div class="work">
+        <div class="main-col">
         <div class="media card">
           <div class="tabs" id="tabs" hidden>
-            <button id="tab-setup" class="tab">Crater box</button>
-            <button id="tab-result" class="tab active">Annotated video</button>
+            <button id="tab-setup" class="tab">Setup</button>
+            <button id="tab-result" class="tab active">Result video</button>
           </div>
 
           <div id="pane-setup">
             <div class="stage" id="stage">
               <img id="frame" alt="Video frame">
               <div id="box" class="box" hidden>
-                <span class="box-tag">Vent ROI</span>
-                <span class="box-dims" id="box-dims"></span>
-                <i class="handle nw" data-dir="nw"></i>
+                <span class="box-tag">Crater</span>
+                                <i class="handle nw" data-dir="nw"></i>
                 <i class="handle n" data-dir="n"></i>
                 <i class="handle ne" data-dir="ne"></i>
                 <i class="handle e" data-dir="e"></i>
@@ -83,15 +82,13 @@
                 <i class="handle sw" data-dir="sw"></i>
                 <i class="handle w" data-dir="w"></i>
               </div>
+              <svg id="cal-outline" class="cal-outline" hidden></svg>
+              <div id="mk-summit" class="marker summit" data-key="summit" hidden><span>Summit</span></div>
+              <div id="mk-foot" class="marker foot" data-key="foot" hidden><span>Foot</span></div>
               <div id="busy" class="busy" hidden>
                 <div class="spinner"></div>
                 <div id="busy-text">Analysing …</div>
               </div>
-            </div>
-            <div class="scrubber" id="scrubber">
-              <span class="small muted">Preview frame</span>
-              <input id="setup-frame" type="range" min="0" max="100" value="0">
-              <span id="setup-frame-label" class="small muted mono">0:00</span>
             </div>
           </div>
 
@@ -99,17 +96,18 @@
             <video id="out-video" controls muted playsinline loop></video>
             <div id="compare-wrap" hidden>
               <div class="compare-bar">
-                <button id="compare-play" class="ghost small">Play / Pause both</button>
-                <span class="small muted">Dense pixel grid (left) vs. sparse corner features (right)</span>
+                <button id="compare-play" class="ghost small">Play / pause both</button>
               </div>
               <div id="compare-videos" class="compare-videos">
                 <div class="compare-pane">
-                  <div class="compare-pane-head"><span>Farnebäck (dense)</span><span id="fb-badge" class="small muted"></span></div>
+                  <div class="compare-pane-head"><span>Farnebäck</span></div>
                   <video id="vid-fb" controls muted playsinline loop></video>
+                  <div id="fb-summary" class="compare-pane-foot small"></div>
                 </div>
                 <div class="compare-pane">
-                  <div class="compare-pane-head"><span>Lucas–Kanade (sparse)</span><span id="lk-badge" class="small muted"></span></div>
+                  <div class="compare-pane-head"><span>Lucas–Kanade</span></div>
                   <video id="vid-lk" controls muted playsinline loop></video>
+                  <div id="lk-summary" class="compare-pane-foot small"></div>
                 </div>
               </div>
             </div>
@@ -122,92 +120,125 @@
           </div>
         </div>
 
-        <div class="panel card">
-          <div class="step">
-            <div class="step-head">1. Crater box (Vent ROI)</div>
-            <p class="small muted">Placed automatically. Drag or resize only if you want to adjust it.</p>
-            <div class="roi-row">
-              <span id="roi-readout" class="small muted mono"></span>
-              <div class="roi-actions">
-                <button id="auto-box" class="link small">Auto-detect</button>
-                <button id="reset-box" class="link small" hidden>Reset</button>
-              </div>
+        <div id="results" class="results" hidden>
+            <div class="step-head">Results</div>
+            <div class="tiles" id="tiles"></div>
+            <div id="compare-box" class="compare-box" hidden></div>
+            <p id="story" class="story"></p>
+            <div class="dl-row" id="dl-row">
+              <a id="dl-csv" class="download small" download>Download CSV</a>
+              <a id="dl-lk-csv" class="download small" download hidden>Lucas–Kanade CSV</a>
             </div>
           </div>
 
-          <div class="step">
-            <div class="step-head">2. Optical flow method</div>
+        <section id="graphs" class="graphs" hidden>
+        <div class="section-head">
+          <div class="section-title">Over time</div>
+          <div class="small muted">Click a chart to jump the video</div>
+        </div>
+        <div id="charts" class="charts"></div>
+        <p class="small muted note" id="note"></p>
+      </section>
+        </div>
+
+        <div class="panel card">
+          <section class="pstep">
+            <header class="pstep-head">
+              <span class="pnum">1</span><h3>Crater</h3>
+              <span class="pstep-actions">
+                <button id="auto-box" class="link small">Auto-detect</button>
+                <button id="reset-box" class="link small" hidden>Reset</button>
+              </span>
+            </header>
+            <p class="phelp">Box the vent where the ash comes out.</p>
+          </section>
+
+          <section class="pstep" id="cal-step">
+            <header class="pstep-head"><span class="pnum">2</span><h3>Real units</h3><span class="pstep-actions"><button id="cal-find" class="link small" hidden>Reset markers</button></span></header>
+            <label class="toggle"><input id="cal-on" type="checkbox"><span>Height and speed in metres</span></label>
+            <div id="cal-fields" class="cal-card" hidden>
+              <div class="two">
+                <label class="field">Volcano
+                  <select id="cal-volcano">
+                    <option value="2462">Mayon</option>
+                    <option value="2435">Kanlaon</option>
+                    <option value="311">Taal</option>
+                    <option value="">Other</option>
+                  </select>
+                </label>
+                <label class="field">Distance
+                  <span class="unit-input"><input id="cal-dist" type="number" min="0.1" step="0.1" placeholder="required"><i>km</i></span>
+                </label>
+              </div>
+              <label class="field" id="cal-summit-row" hidden>Summit elevation
+                <span class="unit-input"><input id="cal-summit-elev" type="number" min="1" step="1" placeholder="required"><i>m</i></span>
+              </label>
+              <p class="phelp">Drag <b class="t-summit">Summit</b> to the peak, <b class="t-foot">Foot</b> to the base.</p>
+              <p id="cal-readout" class="cal-status"></p>
+            </div>
+          </section>
+
+          <section class="pstep">
+            <header class="pstep-head"><span class="pnum">3</span><h3>Method</h3></header>
             <div class="seg" id="mode-switch" role="tablist" aria-label="Optical flow method">
               <button type="button" class="seg-btn active" data-mode="farneback">Farnebäck</button>
               <button type="button" class="seg-btn" data-mode="lucas_kanade">Lucas–Kanade</button>
               <button type="button" class="seg-btn" data-mode="compare">Compare</button>
             </div>
-            <p id="mode-desc" class="small muted"></p>
-            <label class="field">Flow overlay
-              <select id="flow-viz">
-                <option value="summary">Summary arrow</option>
-                <option value="vectors">Local flow vectors</option>
-                <option value="hsv">HSV flow colour map</option>
-              </select>
-            </label>
-            <button id="run" class="primary wide">Analyse with Farnebäck</button>
-            <div id="progress" class="progress" hidden><div></div></div>
-            <div id="status" class="small muted status"></div>
-          </div>
-
-          <div id="results" class="results" hidden>
-            <div class="step-head">Results</div>
-            <div class="tiles" id="tiles"></div>
-            <div id="compare-box" class="compare-box" hidden></div>
-            <p id="story" class="story"></p>
-            <a id="dl-csv" class="download small" download>Download CSV</a>
-          </div>
+          </section>
 
           <details class="advanced" id="advanced">
-            <summary>More settings</summary>
+            <summary>Advanced</summary>
             <div class="settings">
+              <label>Video overlay
+                <select id="flow-viz">
+                  <option value="summary">Summary arrow</option>
+                  <option value="vectors">Flow vectors</option>
+                  <option value="hsv">Flow colour map</option>
+                </select>
+              </label>
               <label>Ash detection
                 <select id="detector">
-                  <option value="heuristic">Automatic (dark ash vs. sky)</option>
+                  <option value="heuristic">Automatic</option>
                   <option value="colour">Learned colour model</option>
-                  <option value="none">Off (all motion in box)</option>
+                  <option value="none">Off (all motion)</option>
                 </select>
               </label>
-              <label class="check"><input id="tracking" type="checkbox"> Follow plume as it grows</label>
               <div class="two">
-                <label>Start at (s) <input id="start" type="number" min="0" step="0.5"></label>
-                <label>Stop at (s) <input id="end" type="number" min="0" step="0.5" placeholder="end"></label>
+                <label>Start (s) <input id="start" type="number" min="0" step="0.5"></label>
+                <label>Stop (s) <input id="end" type="number" min="0" step="0.5" placeholder="end"></label>
               </div>
-              <label>Frame sampling
+              <label>Frames
                 <select id="step">
-                  <option value="1">Every frame (slowest)</option>
-                  <option value="2">Every 2nd frame</option>
-                  <option value="3">Every 3rd frame</option>
-                  <option value="4">Every 4th frame</option>
-                  <option value="8">Every 8th frame (fastest)</option>
+                  <option value="1">Every frame</option>
+                  <option value="2">Every 2nd</option>
+                  <option value="3">Every 3rd</option>
+                  <option value="4">Every 4th</option>
+                  <option value="8">Every 8th (fastest)</option>
                 </select>
               </label>
-              <label class="check"><input id="looking-down" type="checkbox"> Camera looks down on crater
-                <span class="hint">Enable for elevated views over flat ground (e.g. Taal from the rim) to detect ash approaching the camera.</span></label>
-              <label class="check"><input id="overlay-full" type="checkbox"> Technical overlay on video</label>
-              <button id="reset" class="ghost">Reset settings</button>
+              <label>Camera elevation (for real units)
+                <span class="unit-input"><input id="cal-cam-elev" type="number" min="0" step="1" placeholder="0"><i>m</i></span>
+              </label>
+              <label class="check"><input id="tracking" type="checkbox"> Follow the plume as it grows</label>
+              <label class="check"><input id="looking-down" type="checkbox"> Camera looks down on the crater</label>
+              <label class="check"><input id="overlay-full" type="checkbox"> Show numbers on the video</label>
+              <button id="reset" class="ghost">Reset</button>
             </div>
           </details>
+
+          <section class="prun">
+            <button id="run" class="primary wide">Analyse</button>
+            <div id="progress" class="progress" hidden><div></div></div>
+            <div id="status" class="status"></div>
+          </section>
         </div>
       </div>
 
-      <section id="graphs" class="graphs" hidden>
-        <div class="section-head">
-          <div class="section-title">Time series</div>
-          <div class="small muted">Click a chart to seek</div>
-        </div>
-        <div id="charts" class="charts"></div>
-        <p class="small muted note" id="note"></p>
-      </section>
     </section>
   </main>
 </div>
 
-<script src="app.js?v=5"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>

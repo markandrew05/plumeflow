@@ -9,6 +9,7 @@ crater, drifting west-southwest).
 """
 import json
 import os
+from dataclasses import replace
 import sys
 
 import cv2
@@ -21,16 +22,50 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from plumeflow import AnalysisConfig, DetectionConfig, TrackingConfig, analyze  # noqa: E402
+from plumeflow.calibration import Calibrator, calibration_from_points  # noqa: E402
+from plumeflow.landmarks import find_summit_and_foot  # noqa: E402
 
 VIDEO = "sample_data/mayon_2026-10-30/mayon_eruption_2026-10-30_inquirer.mp4"
 OUT = "results_mayon_2026-10-30"
 CLOUD_ROI = (5, 100, 95, 65)          # cumulus only, left of the plume
+CONFIG = "configs/mayon_2026-10-30.json"
+# Real units, same set-up as the app: distance + two points on the outline (processed-frame pixels)
+DISTANCE_M = 12000                     # Lignon Hill, about 12 km SSE of the summit
+SUMMIT, SUMMIT_ELEV = (335, 150), 2462  # Mayon summit
+FOOT, FOOT_ELEV = (130, 242), 149       # foot of the flank, at the camera's elevation
+
+
+def load(calibrated=True, flow_method="farneback"):
+    cfg = AnalysisConfig.load(CONFIG)
+    space = calibration_from_points(DISTANCE_M, SUMMIT[1], FOOT[1], SUMMIT_ELEV, FOOT_ELEV) if calibrated else {}
+    for k in ("distance_m", "horizon_y", "ref_y", "ref_height_m", "vent_height_m"):
+        setattr(cfg.calibration, k, space.get(k))      # none when the run is uncalibrated
+    cfg.flow_method = flow_method
+    return cfg
+
+
+def _first_frame(cfg):
+    cap = cv2.VideoCapture(VIDEO)
+    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+    _, f = cap.read()
+    h, w = f.shape[:2]
+    if w > cfg.max_width:
+        f = cv2.resize(f, (cfg.max_width, round(h * cfg.max_width / w)))
+    return f
 
 
 def main():
-    cfg = AnalysisConfig.load("configs/mayon_2026-10-30.json")
+    cfg = load()
     res = analyze(VIDEO, cfg, OUT)
-    ccfg = AnalysisConfig.load("configs/mayon_2026-10-30.json")
+    # the same footage in the other modes: direction only, and Lucas-Kanade sparse flow
+    ucfg = load(calibrated=False); ucfg.write_video = False
+    uncal = analyze(VIDEO, ucfg, os.path.join(OUT, "uncalibrated"))
+    lcfg = load(flow_method="lucas_kanade"); lcfg.write_video = False
+    lk = analyze(VIDEO, lcfg, os.path.join(OUT, "lucas_kanade"))
+    # what the automatic marker finder would have chosen on its own
+    roi = cfg.roi
+    auto = find_summit_and_foot(_first_frame(cfg), roi)
+    ccfg = load()
     ccfg.roi = CLOUD_ROI
     ccfg.detection = DetectionConfig(method="none")
     ccfg.tracking = TrackingConfig(enabled=False)
@@ -62,8 +97,9 @@ def main():
            f"PHIVOLCS: plume ~3,000 m above crater,\n  drifting WEST-SOUTHWEST\n\n"
            f"plumeflow:\n"
            f"  plume first detected  {s['first_plume_clock']}\n"
-           f"  direction             {s['mean_direction_deg']:.0f} deg (left = WSW)\n"
-           f"  drift toward WSW      {abs(s['median_dx_m_s']):.1f} m/s\n"
+           f"  direction             {s['mean_direction_deg']:.0f} deg (up and left)\n"
+           f"  sideways drift (WSW)  {abs(s['median_dx_m_s']):.1f} m/s\n"
+           f"  rising (flow)         {s['median_up_m_s']:.1f} m/s\n"
            f"  top rise rate         {s['median_top_rise_m_s']:.1f} m/s\n"
            f"  top passed 3,000 m    {crossed}\n"
            f"  top left the frame    {s['plume_top_left_frame_clock']}\n"
@@ -80,7 +116,7 @@ def main():
     ax = fig.add_subplot(gs[1, 0]); shade(ax)
     ax.plot(df["t"], df["direction_deg_smooth"], c="#7d3c98", lw=2, label="tracked plume")
     ax.plot(cdf["t"], cdf["direction_deg_smooth"], c="#7f8c8d", lw=1.2, label="cloud-only region")
-    ax.axhline(180, c="k", ls="--", lw=1); ax.text(df["t"].iloc[0], 185, "WSW drift = 180 deg", fontsize=8)
+    ax.axhline(180, c="k", ls="--", lw=1); ax.text(df["t"].iloc[0], 185, "180 = sideways to WSW; 90 = straight up", fontsize=8)
     ax.set(ylim=(90, 270), ylabel="Direction (deg, 90 = up)", title="(a) Direction vs. PHIVOLCS")
     ax.legend(fontsize=7, frameon=False, loc="lower right"); ax.grid(alpha=.3)
     ax = fig.add_subplot(gs[1, 1]); shade(ax)
@@ -106,7 +142,22 @@ def main():
     fig.savefig(os.path.join(OUT, "experiment_overview.png"), dpi=130)
     summary = {**s, "top_passed_3000m_clock": crossed, "cloud_only_direction_deg": cloud.summary["mean_direction_deg"],
                "phivolcs_reference": "plume ~3,000 m above crater, drifting WSW; onset ~11:53 PHT",
-               "camera_geometry": "Lignon Hill, 12 km SSE of summit; screen-left = WSW"}
+               "camera_geometry": "Lignon Hill, 12 km SSE of summit; screen-left = WSW",
+               "calibration_points": {"distance_m": DISTANCE_M, "summit": SUMMIT, "summit_elev_m": SUMMIT_ELEV,
+                                      "foot": FOOT, "foot_elev_m": FOOT_ELEV},
+               "uncalibrated": {k: uncal.summary.get(k) for k in
+                                ("mean_direction_deg", "direction_jitter_deg", "first_plume_clock",
+                                 "plume_present_percent", "median_dx_px_per_step", "median_up_px_per_step")},
+               "lucas_kanade": {k: lk.summary.get(k) for k in
+                                ("mean_direction_deg", "direction_jitter_deg", "median_dx_m_s",
+                                 "max_plume_top_m_above_vent", "median_top_rise_m_s",
+                                 "processing_steps_per_s")},
+               "auto_markers": {"confidence": auto["confidence"], "summit": auto["summit"], "foot": auto["foot"]}}
+    if auto["foot"][1] - auto["summit"][1] >= 5:
+        auto_cal = replace(cfg.calibration, **calibration_from_points(
+            DISTANCE_M, auto["summit"][1], auto["foot"][1], SUMMIT_ELEV, FOOT_ELEV))
+        cal = Calibrator(auto_cal, res.summary["fps"], cfg.frame_step)
+        summary["auto_markers"]["metres_per_pixel"] = cal._m_per_px
     with open(os.path.join(OUT, "experiment_summary.json"), "w") as f:
         json.dump(summary, f, indent=2, default=str)
     print(json.dumps({k: summary[k] for k in ["first_plume_clock", "mean_direction_deg", "median_dx_m_s",

@@ -116,32 +116,48 @@ def _draw_local_vectors(img, box, flow_box, arrow_step=20, arrow_scale=6.0,
         mag = np.hypot(flow_box[..., 0], flow_box[..., 1])
         nz = (mag > 1e-6).astype(np.uint8)
         n_lbl, _, stats_cc, centroids = cv2.connectedComponentsWithStats(nz)
+        feats = []
         for lbl in range(1, n_lbl):
             cx, cy = int(round(centroids[lbl][0])), int(round(centroids[lbl][1]))
-            if not (0 <= cx < w and 0 <= cy < h):
-                continue
-            fx, fy = float(flow_box[cy, cx, 0]), float(flow_box[cy, cx, 1])
-            m = math.hypot(fx, fy)
+            if 0 <= cx < w and 0 <= cy < h:
+                fx, fy = float(flow_box[cy, cx, 0]), float(flow_box[cy, cx, 1])
+                feats.append((cx, cy, fx, fy, math.hypot(fx, fy)))
+        moving = [f[4] for f in feats if f[4] >= motion_threshold]
+        ref = float(np.median(moving)) if moving else 1.0
+        for cx, cy, fx, fy, m in feats:
             p0 = (x + cx, y + cy)
             if m < motion_threshold:
                 cv2.circle(img, p0, 2, (200, 200, 200), -1, cv2.LINE_AA)
                 continue
             col = _angle_to_bgr(image_angle_deg(fx, fy))
+            L = float(np.clip(12.0 * m / ref, 5.0, 24.0))   # same readable scale as the dense grid
+            p1 = (int(round(p0[0] + fx / m * L)), int(round(p0[1] + fy / m * L)))
+            cv2.arrowedLine(img, p0, p1, (0, 0, 0), 3, cv2.LINE_AA, tipLength=0.35)
+            cv2.arrowedLine(img, p0, p1, col, 1, cv2.LINE_AA, tipLength=0.35)
             cv2.circle(img, p0, 3, (255, 255, 255), -1, cv2.LINE_AA)
             cv2.circle(img, p0, 2, col, -1, cv2.LINE_AA)
-            p1 = (int(p0[0] + fx * arrow_scale), int(p0[1] + fy * arrow_scale))
-            cv2.arrowedLine(img, p0, p1, col, 1, cv2.LINE_AA, tipLength=0.35)
         return
     s = max(4, int(arrow_step))
+    pts = []
     for yy in range(s // 2, h, s):
         for xx in range(s // 2, w, s):
             fx, fy = flow_box[yy, xx]
-            if math.hypot(fx, fy) < motion_threshold:
-                continue
-            p0 = (x + xx, y + yy)
-            p1 = (int(p0[0] + fx * arrow_scale), int(p0[1] + fy * arrow_scale))
-            cv2.arrowedLine(img, p0, p1, _angle_to_bgr(image_angle_deg(fx, fy)), 1,
-                            cv2.LINE_AA, tipLength=0.3)
+            m = math.hypot(fx, fy)
+            if m >= motion_threshold:
+                pts.append((xx, yy, float(fx), float(fy), m))
+    if not pts:
+        return
+    # Arrow length is relative to the typical motion in this frame, so slow plumes
+    # (under 1 px per step) still show a readable field; direction and the relative
+    # length between arrows are kept.
+    ref = float(np.median([p[4] for p in pts])) or 1.0
+    for xx, yy, fx, fy, m in pts:
+        L = float(np.clip(12.0 * m / ref, 5.0, 24.0))
+        p0 = (x + xx, y + yy)
+        p1 = (int(round(p0[0] + fx / m * L)), int(round(p0[1] + fy / m * L)))
+        cv2.arrowedLine(img, p0, p1, (0, 0, 0), 3, cv2.LINE_AA, tipLength=0.35)
+        cv2.arrowedLine(img, p0, p1, _angle_to_bgr(image_angle_deg(fx, fy)), 1,
+                        cv2.LINE_AA, tipLength=0.35)
 
 
 def _draw_flow_hsv(img, box, flow_box, motion_threshold=0.3, alpha=0.45):
@@ -189,15 +205,20 @@ def _annotate_simple(frame, box, stats, row, ash_mask=None, front=None,
     if present:
         _draw_direction_arrows(img, box, stats)
     closer = present and _draw_front(img, front)
-    # labels: time, state, speed / height
+    # labels: time, method, state, speed / height
     t = row.get("clock") or f"{int(row['time_s'] // 60)}:{int(row['time_s'] % 60):02d}"
-    lines = [t]
+    m_tag = "LK sparse" if flow_method == "lucas_kanade" else "Farneback dense"
+    lines = [f"{t}  {m_tag}"]
     if not present:
         lines.append("No ash in the box")
     else:
+        deg = stats.get("direction_deg", np.nan)
+        mag_px = stats.get("median_mag_px", np.nan)
         sp = row.get("speed_m_s", np.nan)
         if sp is not None and not np.isnan(sp):
             lines.append(f"Moving {sp:.0f} m/s")
+        elif mag_px is not None and not np.isnan(mag_px):
+            lines.append(f"Flow {mag_px:.1f} px/step" + (f" ({deg:.0f} deg)" if not np.isnan(deg) else ""))
         hm = row.get("plume_top_height_m", np.nan)
         if hm is not None and not np.isnan(hm):
             lines.append(("Top above " if row.get("plume_top_clipped") else "Top ") + f"{hm:,.0f} m")
@@ -247,7 +268,7 @@ def annotate(frame: np.ndarray, box, flow_box: Optional[np.ndarray], stats: dict
     if present and flow_box is not None:
         if flow_viz == "hsv":
             _draw_flow_hsv(img, box, flow_box, motion_threshold)
-        else:
+        elif flow_viz == "vectors":
             _draw_local_vectors(img, box, flow_box, arrow_step, arrow_scale,
                                 motion_threshold, flow_method=flow_method)
         _draw_direction_arrows(img, box, stats, colour=(0, 0, 255), outline=(0, 0, 0))

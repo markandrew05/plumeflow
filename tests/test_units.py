@@ -375,3 +375,20 @@ def test_ash_front_negative_box_and_no_ash():
     (a, _), (b, ash) = _surge_frames([150, 150])
     y, region = ash_front(a, b, np.zeros_like(ash), (-10, -10, 20, 20))
     assert math.isnan(y) and region is None
+
+
+def test_tracker_sparse_flow_bridges_gaps():
+    H, W = 160, 160
+    tr = PlumeTracker((60, 110, 40, 40), (H, W), TrackingConfig(growth_px=4, padding=0.0))
+    for k in range(20):
+        ash = np.zeros((H, W), np.uint8)
+        top = 120 - 3 * k
+        ash[top:145, 70:90] = 255
+        flow = np.zeros((H, W, 2), np.float32)
+        fy = np.zeros((H, W), np.float32)
+        for yy in range(top + 4, 145, 16):
+            cv2.circle(fy, (80, yy), 4, -3.0, -1)
+        flow[..., 1] = fy
+        st = tr.update(ash, flow, sparse=True)
+    assert st.tracked
+    assert st.top_y <= 70

@@ -22,6 +22,7 @@
     95,
     65
   ],
+  "flow_method": "farneback",
   "detector": "none",
   "tracking": false,
   "steps_total": 299,
@@ -37,8 +38,8 @@
   "direction_jitter_deg": 9.23,
   "mean_ash_fraction_when_present": 1.0,
   "median_top_rise_px_per_s": null,
-  "processing_time_s": 0.84,
-  "processing_steps_per_s": 356.4,
+  "processing_time_s": 0.91,
+  "processing_steps_per_s": 327.8,
   "metres_per_pixel": 24.84,
   "median_speed_m_s": 7.152,
   "median_dx_m_s": -6.772,
@@ -47,6 +48,21 @@
   "plume_top_left_frame": false,
   "plume_top_left_frame_clock": null,
   "median_top_rise_m_s": null,
+  "direction_pattern": "single",
+  "directions": [
+    {
+      "deg": 166.7,
+      "share": 1.0,
+      "from_frame": 118,
+      "from_label": "11:54:35"
+    }
+  ],
+  "multi_direction_percent": 0.0,
+  "median_direction_spread": 0.022,
+  "approach": {
+    "checked": false,
+    "detected": false
+  },
   "presence_thresholds": {
     "on": 0.04,
     "off": 0.02,

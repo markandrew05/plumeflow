@@ -29,6 +29,11 @@ ROOT = os.path.dirname(APP)
 sys.path.insert(0, ROOT)
 
 from plumeflow import AnalysisConfig, analyze, get_frame, read_video_info  # noqa: E402
+from plumeflow.calibration import calibration_from_points  # noqa: E402
+from plumeflow.detection import HeuristicAshDetector  # noqa: E402
+from plumeflow.landmarks import find_summit_and_foot  # noqa: E402
+
+SPACE_FIELDS = ("distance_m", "horizon_y", "ref_y", "ref_height_m", "vent_height_m")
 
 STATIC = os.path.join(APP, "static")
 SAMPLES_DIR = os.path.join(APP, "samples")
@@ -134,39 +139,68 @@ def info_dict(path: str) -> dict:
 
 
 def auto_detect_roi(path: str) -> list[int]:
-    """Automatically locate the main moving plume region by sampling frame differences."""
+    """Place the crater box at the base of the plume, where the ash comes out.
+
+    Across the clip, keep pixels that are both moving (frame difference) and
+    ash-coloured (grey, not green trees or blue sky). Leaves move but are green;
+    white clouds are bright but barely move between nearby frames. The biggest
+    such region is the plume; the vent is its lowest part, so the box sits there.
+    """
     info = read_video_info(path, MAX_WIDTH)
     W, H = info.proc_width, info.proc_height
     n = max(1, info.frame_count)
-    fallback = [W // 4, H // 4, W // 2, H // 2]
+    bw = int(W * 0.16)
+    fallback = [W // 2 - bw // 2, H // 3, bw, int(bw * 0.85)]
     if n < 3:
         return fallback
     step = max(2, min(8, n // 30))
-    indices = sorted({max(0, min(n - step - 1, int(n * f))) for f in (0.1, 0.25, 0.4, 0.55, 0.7, 0.85)})
-    acc = np.zeros((H, W), dtype=np.float32)
+    indices = sorted({max(0, min(n - step - 1, int(n * f))) for f in np.linspace(0.05, 0.9, 10)})
+    det = HeuristicAshDetector()
+    acc = np.zeros((H, W), np.float32)
     for idx in indices:
-        a = cv2.GaussianBlur(cv2.cvtColor(get_frame(path, idx, MAX_WIDTH), cv2.COLOR_BGR2GRAY), (5, 5), 0)
-        b = cv2.GaussianBlur(cv2.cvtColor(get_frame(path, idx + step, MAX_WIDTH), cv2.COLOR_BGR2GRAY), (5, 5), 0)
-        diff = cv2.absdiff(a, b)
-        acc += (diff > 14).astype(np.float32)
-    mask = (acc >= max(1.0, len(indices) * 0.25)).astype(np.uint8)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    num_lbl, _, stats, _ = cv2.connectedComponentsWithStats(mask)
-    if num_lbl <= 1:
+        fa, fb = get_frame(path, idx, MAX_WIDTH), get_frame(path, idx + step, MAX_WIDTH)
+        a = cv2.GaussianBlur(cv2.cvtColor(fa, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        b = cv2.GaussianBlur(cv2.cvtColor(fb, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        moving = cv2.absdiff(a, b) > 10
+        acc += (moving & (det.mask(fb) > 0)).astype(np.float32)
+    mask = (acc >= max(1.0, len(indices) * 0.2)).astype(np.uint8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    mask = cv2.morphologyEx(cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel), cv2.MORPH_OPEN, kernel)
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    if num <= 1:
         return fallback
-    areas = stats[1:, cv2.CC_STAT_AREA]
-    best = int(np.argmax(areas)) + 1
-    if areas[best - 1] < 100:
+    best = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    if stats[best, cv2.CC_STAT_AREA] < 0.001 * W * H:
         return fallback
-    x, y, w, h = [int(stats[best, k]) for k in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT)]
-    pad_x, pad_y = max(12, int(w * 0.15)), max(12, int(h * 0.15))
-    x0 = max(0, x - pad_x)
-    y0 = max(0, y - pad_y)
-    x1 = min(W, x + w + pad_x)
-    y1 = min(H, y + h + pad_y)
-    return [x0, y0, max(48, x1 - x0), max(48, y1 - y0)]
+    ys, xs = np.nonzero(labels == best)
+    bottom = int(np.percentile(ys, 97))
+    base = xs[ys >= bottom - max(6, int(0.05 * H))]          # columns of the plume's lowest part
+    cx = float(np.median(base))
+    w = int(np.clip(1.6 * (np.percentile(base, 90) - np.percentile(base, 10)), 0.10 * W, 0.22 * W))
+    h = int(0.85 * w)
+    x = int(np.clip(cx - w / 2, 0, W - w))
+    y = int(np.clip(bottom - h, 0, H - h))
+    return [x, y, w, h]
+
+
+def best_landmarks(path: str, current: int, roi) -> dict:
+    """Summit and foot from the clearest frame: the clip's start (often before the ash
+    hides the peak), then the frame on screen, then a few more. First confident result wins."""
+    n = max(1, read_video_info(path, MAX_WIDTH).frame_count)
+    frames = list(dict.fromkeys([0, max(0, current), int(n * 0.1), int(n * 0.5), n - 1]))
+    first = None
+    for i in frames:
+        try:
+            r = find_summit_and_foot(get_frame(path, i, MAX_WIDTH), roi)
+        except ValueError:
+            continue
+        r["frame"] = i
+        if r["confidence"] == "good":
+            return r
+        first = first or r
+    if first is None:
+        raise ValueError("could not find the volcano's outline")
+    return first
 
 
 def json_safe(obj):
@@ -208,9 +242,16 @@ def _method_metrics(summary: dict) -> dict:
         "processing_steps_per_s": summary.get("processing_steps_per_s"),
         "median_magnitude_px_per_step": summary.get("median_magnitude_px_per_step"),
         "median_speed_m_s": summary.get("median_speed_m_s"),
+        "median_dx_m_s": summary.get("median_dx_m_s"),
+        "metres_per_pixel": summary.get("metres_per_pixel"),
         "mean_direction_deg": summary.get("mean_direction_deg"),
         "direction_jitter_deg": summary.get("direction_jitter_deg"),
         "plume_present_percent": summary.get("plume_present_percent"),
+        "directions": summary.get("directions"),
+        "direction_pattern": summary.get("direction_pattern"),
+        "max_plume_top_m_above_vent": summary.get("max_plume_top_m_above_vent"),
+        "median_top_rise_px_per_s": summary.get("median_top_rise_px_per_s"),
+        "seconds_per_step": summary.get("seconds_per_step"),
     }
 
 
@@ -251,11 +292,23 @@ def run_job(job_id: str, path: str, cfg: AnalysisConfig, compare: bool = False) 
                 dir_diff = round(abs((d1 - d2 + 180.0) % 360.0 - 180.0), 1) if (d1 is not None and d2 is not None) else None
                 fb_sps = fb["processing_steps_per_s"] or 0
                 lk_sps = lk["processing_steps_per_s"] or 0
+                t1, t2 = res.table, other_res.table
+                both_pres = (t1["plume_present"] == True) & (t2["plume_present"] == True)  # noqa: E712
+                step_dir_mae = None
+                if both_pres.any():
+                    a1 = t1.loc[both_pres, "direction_deg_smooth"].to_numpy(float)
+                    a2 = t2.loc[both_pres, "direction_deg_smooth"].to_numpy(float)
+                    ok = ~(np.isnan(a1) | np.isnan(a2))
+                    if ok.any():
+                        step_dir_mae = round(float(np.median(np.abs((a1[ok] - a2[ok] + 180.0) % 360.0 - 180.0))), 1)
+                pres_agree = round(float((t1["plume_present"] == t2["plume_present"]).mean() * 100.0), 1) if len(t1) else None
                 comparison = {
                     "primary": cfg.flow_method,
                     "farneback": fb,
                     "lucas_kanade": lk,
                     "direction_diff_deg": dir_diff,
+                    "step_direction_mae_deg": step_dir_mae,
+                    "presence_agreement_percent": pres_agree,
                     "speed_ratio": round(lk_sps / fb_sps, 2) if fb_sps > 0 else None,
                 }
             job["status"] = "encoding"
@@ -273,6 +326,8 @@ def run_job(job_id: str, path: str, cfg: AnalysisConfig, compare: bool = False) 
                     files[f"{other_method}_video"] = other_url
                 if "video" in files:
                     files[f"{cfg.flow_method}_video"] = files["video"]
+                files[f"{cfg.flow_method}_csv"] = f"/runs/{job_id}/measurements.csv"
+                files[f"{other_method}_csv"] = f"/runs/{job_id}/compare_{other_method}/measurements.csv"
             files["csv"] = f"/runs/{job_id}/measurements.csv"
             files["summary"] = f"/runs/{job_id}/summary.json"
             files["config"] = f"/runs/{job_id}/config_used.json"
@@ -308,6 +363,18 @@ def build_config(base: dict, opts: dict) -> AnalysisConfig:
     if "seconds_per_frame" in opts:  # otherwise keep the preset's timelapse setting
         spf = opts["seconds_per_frame"]
         cfg.calibration.seconds_per_frame = float(spf) if spf not in (None, "", 0) else None
+    # Real units: only when the user gives the camera distance and marks the summit and foot.
+    # Nothing spatial comes from presets; without it the run reports direction and motion only.
+    for f in SPACE_FIELDS:
+        setattr(cfg.calibration, f, None)
+    cal = opts.get("calibration")
+    if cal:
+        fields = calibration_from_points(
+            distance_m=float(cal["distance_m"]), summit_y=float(cal["summit"][1]), foot_y=float(cal["foot"][1]),
+            summit_elev_m=float(cal["summit_elev_m"]), foot_elev_m=float(cal["foot_elev_m"]),
+            camera_elev_m=float(cal["camera_elev_m"]) if cal.get("camera_elev_m") not in (None, "") else None)
+        for k, v in fields.items():
+            setattr(cfg.calibration, k, v)
     if not base and cfg.detection.method != "none":
         # an uploaded video has no known plume-free frames; use the first one
         cfg.detection.background_frames = [cfg.start_frame]
@@ -396,6 +463,10 @@ class Handler(SimpleHTTPRequestHandler):
             if u.path == "/api/auto-roi":
                 path = video_path(q["video"][0])
                 return self.send_json({"roi": auto_detect_roi(path)})
+            if u.path == "/api/landmarks":
+                path = video_path(q["video"][0])
+                roi = [float(v) for v in q["roi"][0].split(",")] if q.get("roi") else None
+                return self.send_json(best_landmarks(path, int(q.get("i", ["0"])[0]), roi))
             if u.path == "/api/frame":
                 path = video_path(q["video"][0])
                 i = int(q.get("i", ["0"])[0])

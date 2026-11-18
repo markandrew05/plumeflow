@@ -9,6 +9,36 @@ import pandas as pd
 from .config import Calibration
 
 
+def calibration_from_points(distance_m: float, summit_y: float, foot_y: float,
+                            summit_elev_m: float, foot_elev_m: float,
+                            camera_elev_m: Optional[float] = None) -> dict:
+    """Spatial calibration from two marked points on the volcano's outline.
+
+    The user gives the camera-to-summit distance and marks the summit and the
+    foot of one flank (on the outline, so both sit at roughly the same
+    distance). Their known elevations fix the picture's scale (pixels per
+    degree) and where the camera's eye level falls, so no horizon guess is
+    needed. Returns the fields of `Calibration` it sets.
+    """
+    if distance_m is None or distance_m <= 0:
+        raise ValueError("distance to the volcano must be > 0")
+    if foot_y - summit_y < 5:
+        raise ValueError("the foot must be clearly below the summit in the picture")
+    if summit_elev_m <= foot_elev_m:
+        raise ValueError("the summit must be higher than the foot")
+    cam = foot_elev_m if camera_elev_m is None else camera_elev_m
+    a_summit = math.degrees(math.atan2(summit_elev_m - cam, distance_m))
+    a_foot = math.degrees(math.atan2(foot_elev_m - cam, distance_m))
+    px_per_deg = (foot_y - summit_y) / (a_summit - a_foot)
+    return {
+        "distance_m": float(distance_m),
+        "horizon_y": float(summit_y + a_summit * px_per_deg),
+        "ref_y": float(summit_y),
+        "ref_height_m": float(summit_elev_m - cam),
+        "vent_height_m": float(summit_elev_m - cam),
+    }
+
+
 class Calibrator:
     def __init__(self, cal: Calibration, fps: float, frame_step: int):
         self.cal = cal

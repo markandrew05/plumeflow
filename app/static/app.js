@@ -1,20 +1,16 @@
 const $ = (id) => document.getElementById(id);
 
-const state = { samples: [], video: null, roi: null, busy: false, mode: "farneback" };
+const state = {
+  samples: [], video: null, roi: null, busy: false, mode: "farneback",
+  // real units: two points on the volcano's outline (pixel coords of the processed frame)
+  cal: { on: false, summit: null, foot: null, outline: null, confidence: null },
+};
+const VOLCANO_ELEV = { Mayon: 2462, Kanlaon: 2435, Taal: 311 };
 
 const MODE_INFO = {
-  farneback: {
-    btn: "Analyse with Farnebäck",
-    desc: "Dense optical flow — measures motion at every pixel in the ash region.",
-  },
-  lucas_kanade: {
-    btn: "Analyse with Lucas–Kanade",
-    desc: "Sparse optical flow — tracks distinct corner features (usually faster).",
-  },
-  compare: {
-    btn: "Compare Farnebäck vs. Lucas–Kanade",
-    desc: "Runs both methods side-by-side with local flow vectors so you can see dense vs. sparse.",
-  },
+  farneback: { btn: "Analyse", desc: "Dense: measures every ash pixel." },
+  lucas_kanade: { btn: "Analyse", desc: "Sparse: follows key points. Faster." },
+  compare: { btn: "Compare both", desc: "Runs both side by side, showing their flow vectors." },
 };
 
 const clock = (sec) => {
@@ -65,7 +61,7 @@ function selectVideo(v) {
   $("v-name").textContent = v.volcano ? `${v.volcano} Volcano` : v.name;
   const meta = [v.place, v.date, `${Math.round(v.info.duration_s)} seconds`].filter(Boolean).map(esc).join(" · ");
   const cal = v.config && v.config.calibration;
-  const badge = cal && cal.distance_m ? "Real heights in metres" : cal && cal.clock_ref_time ? "Real clock times" : "";
+  const badge = cal && cal.clock_ref_time ? "Real clock times" : "";
   $("v-meta").innerHTML = meta + (badge ? ` <span class="badge">${badge}</span>` : "");
   $("v-desc").textContent = v.description || "Your own video. Drag a box over the crater where the ash comes out, then run analysis.";
   $("v-desc").hidden = false;
@@ -73,12 +69,11 @@ function selectVideo(v) {
   $("detector").querySelector('[value="colour"]').hidden = !(v.config && v.config.detection.method === "colour");
   applyOptions();
   state.roi = presetRoi();
-  const f0 = v.setup_frame ?? 0;
-  $("setup-frame").max = Math.max(0, v.info.frames - 1);
-  $("setup-frame").value = f0;
-  updateScrubberLabel(f0);
-  showFrame(f0);
+  // one fixed still for the whole setup: the clip's chosen frame, or the first one
+  state.frame = v.setup_frame ?? 0;
+  showFrame(state.frame);
   syncRoi();
+  resetCal();
   if (!v.config) autoDetectBox();
 }
 
@@ -109,11 +104,12 @@ function setMode(mode) {
     b.classList.toggle("active", b.dataset.mode === mode);
   });
   const info = MODE_INFO[mode] || MODE_INFO.farneback;
-  $("mode-desc").textContent = info.desc;
   if (!state.busy) $("run").textContent = info.btn;
-  if (mode === "compare" && $("flow-viz").value === "summary") {
-    $("flow-viz").value = "vectors";
-  }
+  // Compare shows the small flow vectors (that is where dense and sparse differ),
+  // so the summary-only overlay is not offered there
+  const summary = $("flow-viz").querySelector('[value="summary"]');
+  summary.disabled = mode === "compare";
+  if (mode === "compare" && $("flow-viz").value === "summary") $("flow-viz").value = "vectors";
 }
 
 document.querySelectorAll("#mode-switch .seg-btn").forEach((b) => {
@@ -135,24 +131,11 @@ function applyOptions() {
 }
 $("reset").onclick = applyOptions;
 
-function updateScrubberLabel(i) {
-  const fps = (state.video && state.video.info.fps) || 30;
-  $("setup-frame-label").textContent = `${clock(i / fps)} · f${i}`;
-}
-
 function showFrame(i) {
   $("frame").src = `/api/frame?video=${encodeURIComponent(state.video.id)}&i=${i}`;
 }
 $("frame").onload = drawBox;
 
-let scrubTimer;
-$("setup-frame").addEventListener("input", (e) => {
-  if (!state.video || state.busy) return;
-  const i = Number(e.target.value) || 0;
-  updateScrubberLabel(i);
-  clearTimeout(scrubTimer);
-  scrubTimer = setTimeout(() => showFrame(i), 60);
-});
 
 // -------------------------------------------------------------------- box --
 function scale() {
@@ -167,9 +150,128 @@ function drawBox() {
   Object.assign(box.style, { left: x * s + "px", top: y * s + "px", width: w * s + "px", height: h * s + "px" });
   box.classList.toggle("inside-tag", y * s < 26);
   box.hidden = !(w && h);
-  $("box-dims").textContent = `${w} × ${h}`;
-  $("roi-readout").textContent = `${w} × ${h} px @ (${x}, ${y})`;
+  drawCal();
 }
+
+// ---------------------------------------------------------- real units --
+// Scale from two marked points: the summit and the foot of one flank, both on the
+// volcano's outline (so roughly the same distance away). Same maths as
+// plumeflow.calibration.calibration_from_points, used here for the live readout.
+function calNumbers() {
+  const n = (id) => ($(id).value === "" ? NaN : Number($(id).value));
+  const preset = $("cal-volcano").value;
+  const cam = has(n("cal-cam-elev")) ? Math.max(0, n("cal-cam-elev")) : 0;
+  return {
+    dist: n("cal-dist") * 1000,
+    summitElev: preset ? Number(preset) : n("cal-summit-elev"),
+    camElev: cam,            // the foot is taken to be at the camera's ground level
+  };
+}
+
+function calScale() {
+  const c = state.cal, { dist, summitElev, camElev } = calNumbers();
+  if (!c.summit || !c.foot || !(dist > 0) || !(summitElev > camElev)) return null;
+  const dy = c.foot[1] - c.summit[1];
+  if (dy < 5) return null;
+  const aS = Math.atan2(summitElev - camElev, dist) * 180 / Math.PI;
+  const pxPerDeg = dy / aS;
+  return dist * Math.tan((Math.PI / 180) / pxPerDeg);                   // metres per pixel
+}
+
+function updateCalReadout() {
+  const c = state.cal;
+  if (!c.on) return;
+  const mpp = calScale();
+  const { dist, summitElev, camElev } = calNumbers();
+  let msg, ok = false;
+  if (!c.summit || !c.foot) msg = "Finding the summit …";
+  else if (!(dist > 0)) msg = "Enter the distance to the summit.";
+  else if (!(summitElev > camElev)) msg = "Enter the summit elevation.";
+  else if (mpp === null) msg = "Move Foot below Summit.";
+  else { msg = `Ready · 1 px ≈ ${num(mpp, 0)} m`; ok = true; }
+  $("cal-readout").textContent = msg;
+  $("cal-readout").classList.toggle("ok", ok);
+}
+
+function drawCal() {
+  const c = state.cal, show = c.on && !!state.video;
+  const s = scale();
+  for (const key of ["summit", "foot"]) {
+    const el = $("mk-" + key), p = c[key];
+    el.hidden = !(show && p);
+    if (show && p) Object.assign(el.style, { left: p[0] * s + "px", top: p[1] * s + "px" });
+  }
+  const svg = $("cal-outline");
+  const showLine = show && c.outline && c.confidence === "good";
+  svg.hidden = !showLine;
+  if (showLine) {
+    svg.innerHTML = `<polyline points="${c.outline.map(([x, y]) => `${(x * s).toFixed(1)},${(y * s).toFixed(1)}`).join(" ")}"/>`;
+  }
+}
+
+function setVolcano(v) {
+  $("cal-volcano").value = v;
+  $("cal-summit-row").hidden = v !== "";
+}
+
+function resetCal() {
+  state.cal = { on: false, summit: null, foot: null, outline: null, confidence: null };
+  $("cal-on").checked = false;
+  $("cal-fields").hidden = true;
+  $("cal-find").hidden = true;
+  const v = state.video, elev = v && VOLCANO_ELEV[v.volcano];
+  setVolcano(elev ? String(elev) : "");
+  $("cal-summit-elev").value = "";
+  $("cal-dist").value = "";
+  $("cal-cam-elev").value = "";
+  drawCal();
+}
+
+async function findLandmarks() {
+  if (!state.video) return;
+  const vid = state.video.id, i = state.frame || 0;
+  $("cal-find").disabled = true;
+  state.cal.summit = state.cal.foot = null;
+  updateCalReadout();
+  try {
+    const roi = state.roi ? `&roi=${state.roi.join(",")}` : "";
+    const res = await fetch(`/api/landmarks?video=${encodeURIComponent(vid)}&i=${i}${roi}`);
+    const data = await res.json();
+    if (!state.video || state.video.id !== vid) return;
+    const info = state.video.info;
+    if (res.ok) {
+      Object.assign(state.cal, { summit: data.summit, foot: data.foot, outline: data.outline, confidence: data.confidence });
+    } else {
+      // nothing found: put the markers where they are easy to grab
+      const [x, y, w, h] = state.roi || [info.width / 2, info.height / 3, 0, 0];
+      Object.assign(state.cal, {
+        summit: [Math.round(x + w / 2), Math.round(y + h)],
+        foot: [Math.round(Math.max(10, x + w / 2 - info.width * 0.25)), Math.round(Math.min(info.height - 10, y + h + info.height * 0.18))],
+        outline: null, confidence: "low",
+      });
+    }
+  } finally {
+    $("cal-find").disabled = false;
+    drawCal();
+    updateCalReadout();
+  }
+}
+
+$("cal-on").onchange = () => {
+  const on = $("cal-on").checked;
+  state.cal.on = on;
+  $("cal-fields").hidden = !on;
+  $("cal-find").hidden = !on;
+  if (on) {
+    showTab("setup");
+    if (!state.cal.summit) findLandmarks();
+  }
+  drawCal();
+  updateCalReadout();
+};
+$("cal-find").onclick = findLandmarks;
+$("cal-volcano").onchange = () => { setVolcano($("cal-volcano").value); updateCalReadout(); };
+for (const id of ["cal-dist", "cal-summit-elev", "cal-cam-elev"]) $(id).addEventListener("input", updateCalReadout);
 
 function syncRoi() {
   drawBox();
@@ -211,8 +313,13 @@ $("auto-box").onclick = autoDetectBox;
   stage.addEventListener("pointerdown", (e) => {
     if (!state.video || state.busy) return;
     const handle = e.target.closest(".handle");
+    const marker = e.target.closest(".marker");
     const p = pt(e);
-    if (handle && state.roi) {
+    if (marker) {
+      drag = { type: "marker", key: marker.dataset.key };
+      if ($("status").classList.contains("error")) { $("status").textContent = ""; $("status").classList.remove("error"); }
+      updateCalReadout();
+    } else if (handle && state.roi) {
       drag = { type: "resize", dir: handle.dataset.dir, startPt: p, startRoi: state.roi.slice() };
     } else if (e.target.closest("#box") && state.roi) {
       drag = { type: "move", startPt: p, startRoi: state.roi.slice() };
@@ -225,6 +332,12 @@ $("auto-box").onclick = autoDetectBox;
     if (!drag) return;
     const [x, y] = pt(e);
     const i = state.video.info;
+    if (drag.type === "marker") {
+      state.cal[drag.key] = [Math.round(x), Math.round(y)];
+      drawCal();
+      updateCalReadout();
+      return;
+    }
     if (drag.type === "draw") {
       const [sx, sy] = drag.startPt;
       state.roi = [Math.min(x, sx), Math.min(y, sy), Math.abs(x - sx), Math.abs(y - sy)].map(Math.round);
@@ -305,7 +418,7 @@ async function startAnalysis() {
   const startS = Math.max(0, Number($("start").value) || 0);
   const endS = $("end").value ? Number($("end").value) : null;
   if (endS !== null && endS <= startS) {
-    $("status").textContent = "“Stop at” must be later than “Start at”.";
+    showError("“Stop at” must be later than “Start at”.");
     $("advanced").open = true;
     return;
   }
@@ -324,6 +437,20 @@ async function startAnalysis() {
     overlay: $("overlay-full").checked ? "full" : "simple",
     looking_down: $("looking-down").checked,
   };
+  if (state.cal.on) {
+    const { dist, summitElev, camElev } = calNumbers();
+    if (calScale() === null) {
+      const missing = !(dist > 0) ? "cal-dist" : !(summitElev > camElev) ? "cal-summit-elev" : null;
+      showError(missing ? `Real units: ${$("cal-readout").textContent}` : "Real units: drag Foot below Summit.");
+      if (missing) {
+        $(missing).closest(".field").classList.add("invalid");
+        $(missing).focus();
+      }
+      return;
+    }
+    opts.calibration = { distance_m: dist, summit_elev_m: summitElev, foot_elev_m: camElev, camera_elev_m: camElev,
+      summit: state.cal.summit, foot: state.cal.foot };
+  }
   clearResults();
   setBusy(true, compare ? "Comparing Farnebäck & Lucas–Kanade …" : "Starting …");
   try {
@@ -342,17 +469,30 @@ async function startAnalysis() {
 
 $("run").onclick = () => startAnalysis();
 
+function showError(msg) {
+  $("status").textContent = msg;
+  $("status").classList.add("error");
+}
+
+for (const id of ["cal-dist", "cal-summit-elev"]) {
+  $(id).addEventListener("input", () => {
+    $(id).closest(".field").classList.remove("invalid");
+    if ($("status").classList.contains("error")) { $("status").textContent = ""; $("status").classList.remove("error"); }
+  });
+}
+
 function setBusy(busy, msg) {
   state.busy = busy;
   $("run").disabled = busy;
   document.querySelectorAll("#mode-switch .seg-btn").forEach((b) => { b.disabled = busy; });
-  $("setup-frame").disabled = busy;
   $("run").textContent = busy ? "Analysing …" : (MODE_INFO[state.mode] || MODE_INFO.farneback).btn;
   $("progress").hidden = !busy;
   $("busy").hidden = !busy;
   $("stage").classList.toggle("locked", busy);
+  for (const id of ["mk-summit", "mk-foot", "cal-outline"]) $(id).style.visibility = busy ? "hidden" : "";
   if (!busy) $("progress").firstElementChild.style.width = "0";
   $("status").textContent = busy ? "" : (msg || "");
+  $("status").classList.toggle("error", !busy && /wrong|must/i.test(msg || ""));
   $("busy-text").textContent = msg || "Analysing …";
 }
 
@@ -395,18 +535,15 @@ function tile(k, v, sub = "", unit = "", cls = "") {
   return `<div class="tile ${cls}"><div class="k">${k}</div><div class="v">${v}${unit ? ` <span class="u">${unit}</span>` : ""}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
 }
 
-const screenSpeed = (s) => (has(s.median_magnitude_px_per_step) && s.seconds_per_step
-  ? s.median_magnitude_px_per_step / s.seconds_per_step : NaN);
-
 function buildTiles(s) {
   const cal = !!s.metres_per_pixel;
   const out = [];
   const dirs = s.directions || [];
   const part = (d) => `<span class="dirpart">${arrowSvg(d.deg)}${DIRS[dirIndex(d.deg)]}</span>`;
   if (s.direction_pattern === "several_at_once" && dirs.length >= 2) {
-    out.push(tile("Moving several ways at once",
+    out.push(tile("Moving several ways",
       dirs.map((d) => `${part(d)}<span class="pct">${num(d.share * 100)}%</span>`).join(""),
-      `two or more directions at the same time, ${num(s.multi_direction_percent)}% of the time`, "", "wide"));
+      `at once, ${num(s.multi_direction_percent)}% of the time`, "", "wide"));
   } else if (s.direction_pattern === "changed_over_time" && dirs.length >= 2) {
     out.push(tile("Direction changed",
       dirs.map(part).join('<span class="then">then</span>'),
@@ -420,10 +557,15 @@ function buildTiles(s) {
   if (ap.detected) {
     out.push(tile("Coming towards the camera", "Yes", `from ${esc(ap.from_label)}, ${num(ap.percent_of_plume_time)}% of the time`, "", "closer"));
   }
-  if (cal && has(s.median_speed_m_s)) out.push(tile("Drift speed", num(s.median_speed_m_s), `${num(s.median_speed_m_s * 3.6)} km/h`, "m/s"));
-  else if (has(screenSpeed(s))) out.push(tile("Speed on screen", num(screenSpeed(s)), "pixels per second", "px/s"));
-  if (cal && has(s.max_plume_top_m_above_vent)) {
-    out.push(tile("Highest top seen", num(s.max_plume_top_m_above_vent), s.plume_top_left_frame ? "above crater, then out of view" : "above crater", "m"));
+  if (cal) {
+    // drift and rise are reported apart: the rising column must not inflate the drift
+    const drift = has(s.median_dx_m_s) ? Math.abs(s.median_dx_m_s) : NaN;
+    if (has(drift)) out.push(tile("Sideways drift", num(drift, 1), `${num(drift * 3.6)} km/h · estimate`, "m/s"));
+    if (has(s.median_top_rise_m_s)) out.push(tile("Top rising", num(s.median_top_rise_m_s, 1), "estimate", "m/s"));
+    if (has(s.max_plume_top_m_above_vent)) {
+      out.push(tile("Highest top seen", num(s.max_plume_top_m_above_vent),
+        s.plume_top_left_frame ? "above crater, then out of view" : "above crater", "m"));
+    }
   } else if (s.detector !== "none" && has(s.plume_present_percent)) {
     out.push(tile("Ash visible", num(s.plume_present_percent), "of the time", "%"));
   }
@@ -460,9 +602,10 @@ function buildStory(s) {
   } else if (ap.checked) {
     parts.push("The ash did not come noticeably closer to the camera.");
   }
+  if (cal && has(s.median_dx_m_s)) parts.push(`It drifted sideways at about <b>${num(Math.abs(s.median_dx_m_s), 1)} m/s</b>.`);
   if (cal && has(s.median_top_rise_m_s)) parts.push(`Its top climbed about <b>${num(s.median_top_rise_m_s)} m every second</b>.`);
   if (cal && s.plume_top_left_frame) parts.push(`The top went out of view${s.plume_top_left_frame_clock ? " at " + s.plume_top_left_frame_clock : ""}, so the real cloud was taller.`);
-  if (!cal) parts.push("This video has no distance information, so speed is in screen pixels, not metres.");
+  if (!cal) parts.push("Turn on <b>Real units</b> to measure height and speed in metres.");
   return parts.join(" ");
 }
 
@@ -483,28 +626,32 @@ function clearResults() {
   showTab("setup");
 }
 
+function renderPaneSummary(m) {
+  if (!m || !has(m.mean_direction_deg)) return "";
+  const drift = m.metres_per_pixel && has(m.median_dx_m_s) ? ` · drift ${num(Math.abs(m.median_dx_m_s), 1)} m/s` : "";
+  return `${arrowSvg(m.mean_direction_deg)}<b>${DIRS[dirIndex(m.mean_direction_deg)]}</b>${drift}`;
+}
+
 function renderComparison(c) {
   if (!c || !c.farneback || !c.lucas_kanade) return "";
   const fb = c.farneback, lk = c.lucas_kanade;
   const fmt = (v, u = "", d = 1) => (has(v) ? `${num(v, d)}${u}` : "—");
-  const pills = [];
-  if (has(c.direction_diff_deg)) pills.push(`<span class="compare-pill">Direction Δ <b>${num(c.direction_diff_deg, 1)}°</b></span>`);
-  if (has(c.speed_ratio)) pills.push(`<span class="compare-pill">LK runtime speed <b>${num(c.speed_ratio, 2)}×</b></span>`);
-  if (has(fb.median_magnitude_px_per_step) && has(lk.median_magnitude_px_per_step)) {
-    const dv = Math.abs(fb.median_magnitude_px_per_step - lk.median_magnitude_px_per_step);
-    pills.push(`<span class="compare-pill">|v| Δ <b>${num(dv, 2)} px</b></span>`);
+  const dir = (m) => (has(m.mean_direction_deg) ? `${DIRS[dirIndex(m.mean_direction_deg)]} (${num(m.mean_direction_deg, 0)}°)` : "—");
+  const parts = [];
+  if (has(c.direction_diff_deg)) {
+    parts.push(`${c.direction_diff_deg < 10 ? "Same direction" : "Different directions"}, <b>${num(c.direction_diff_deg, 1)}°</b> apart.`);
+  }
+  if (has(c.speed_ratio) && c.speed_ratio !== 1) {
+    parts.push(c.speed_ratio > 1 ? `Lucas–Kanade <b>${num(c.speed_ratio, 1)}× faster</b>.` : `Farnebäck <b>${num(1 / c.speed_ratio, 1)}× faster</b>.`);
   }
   return `<div class="compare-head">Farnebäck vs. Lucas–Kanade</div>
+    ${parts.length ? `<div class="compare-verdict">${parts.join(" ")}</div>` : ""}
     <table class="compare-table">
-      <tr><th>Metric</th><th>Farnebäck</th><th>Lucas–Kanade</th></tr>
-      <tr><td>Rate</td><td>${fmt(fb.processing_steps_per_s, " st/s")}</td><td>${fmt(lk.processing_steps_per_s, " st/s")}</td></tr>
-      <tr><td>Time</td><td>${fmt(fb.processing_time_s, " s", 2)}</td><td>${fmt(lk.processing_time_s, " s", 2)}</td></tr>
-      <tr><td>Direction</td><td>${fmt(fb.mean_direction_deg, "°")}</td><td>${fmt(lk.mean_direction_deg, "°")}</td></tr>
-      <tr><td>Jitter</td><td>${fmt(fb.direction_jitter_deg, "°")}</td><td>${fmt(lk.direction_jitter_deg, "°")}</td></tr>
-      <tr><td>Median |v|</td><td>${fmt(fb.median_magnitude_px_per_step, " px", 2)}</td><td>${fmt(lk.median_magnitude_px_per_step, " px", 2)}</td></tr>
-      <tr><td>Plume seen</td><td>${fmt(fb.plume_present_percent, "%")}</td><td>${fmt(lk.plume_present_percent, "%")}</td></tr>
-    </table>
-    ${pills.length ? `<div class="compare-note">${pills.join("")}</div>` : ""}`;
+      <tr><th></th><th>Farnebäck</th><th>Lucas–Kanade</th></tr>
+      <tr><td>Direction</td><td>${dir(fb)}</td><td>${dir(lk)}</td></tr>
+      <tr><td>Runtime</td><td>${fmt(fb.processing_time_s, " s")}</td><td>${fmt(lk.processing_time_s, " s")}</td></tr>
+      <tr><td>Steadiness</td><td>${fmt(fb.direction_jitter_deg, "° jitter")}</td><td>${fmt(lk.direction_jitter_deg, "° jitter")}</td></tr>
+    </table>`;
 }
 
 function showResults(job) {
@@ -516,31 +663,42 @@ function showResults(job) {
   $("story").innerHTML = buildStory(s);
   $("legend-closer").hidden = !(s.approach && s.approach.detected);
   $("results").hidden = false;
-  $("dl-csv").href = f.csv + "?download";
   $("v-desc").hidden = true;
-  if (f.farneback_video && f.lucas_kanade_video && job.comparison) {
+  const isCompare = !!(f.farneback_video && f.lucas_kanade_video && job.comparison);
+  if (isCompare) {
     const q = "?t=" + job.id;
     $("out-video").hidden = true;
     $("compare-wrap").hidden = false;
     $("vid-fb").src = f.farneback_video + q;
     $("vid-lk").src = f.lucas_kanade_video + q;
     const fb = job.comparison.farneback, lk = job.comparison.lucas_kanade;
-    $("fb-badge").textContent = has(fb.processing_steps_per_s) ? `${num(fb.processing_steps_per_s, 1)} st/s` : "";
-    $("lk-badge").textContent = has(lk.processing_steps_per_s) ? `${num(lk.processing_steps_per_s, 1)} st/s` : "";
+    $("fb-summary").innerHTML = renderPaneSummary(fb);
+    $("lk-summary").innerHTML = renderPaneSummary(lk);
+    $("dl-csv").textContent = "Farnebäck CSV";
+    $("dl-csv").href = (f.farneback_csv || f.csv) + "?download";
+    if (f.lucas_kanade_csv) {
+      $("dl-lk-csv").href = f.lucas_kanade_csv + "?download";
+      $("dl-lk-csv").hidden = false;
+    }
     $("tabs").hidden = false;
     showTab("result");
   } else if (f.video) {
     $("compare-wrap").hidden = true;
     $("out-video").hidden = false;
     $("out-video").src = f.video + "?t=" + job.id;
+    $("dl-csv").textContent = "Download CSV";
+    $("dl-csv").href = f.csv + "?download";
+    $("dl-lk-csv").hidden = true;
     $("tabs").hidden = false;
     showTab("result");
   }
   $("note").textContent = (s.metres_per_pixel
-    ? "Heights and speeds in metres are rough estimates from the camera's distance to the volcano. " : "")
+    ? `Heights and speeds are estimates (about ±10%) from the camera distance and the two marked points `
+      + `(${num(s.metres_per_pixel, 1)} m per pixel). They hold for motion across the view, not towards or away from the camera. `
+    : "")
     + "This tool does not predict eruptions. Follow official PHIVOLCS advisories.";
   $("graphs").hidden = false;
-  drawCharts(f.csv, s);
+  drawCharts(f.farneback_csv || f.csv, s, isCompare ? f.lucas_kanade_csv : null);
 }
 
 // ----------------------------------------------------------------- charts --
@@ -575,30 +733,38 @@ function niceMax(v) {
   return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
 }
 
-async function drawCharts(csvUrl, s) {
+async function drawCharts(csvUrl, s, lkCsvUrl = null) {
   const rows = parseCsv(await (await fetch(csvUrl)).text());
+  const rowsLk = lkCsvUrl ? parseCsv(await (await fetch(lkCsvUrl)).text()) : null;
   charts.rows = rows;
   charts.fps = s.fps;
   charts.step = s.frame_step;
   const cal = !!s.metres_per_pixel;
-  const H = s.resolution_processed[1];
   const present = rows.map((r) => r.plume_present === true || s.detector === "none");
   const clipped = rows.map((r) => r.plume_top_clipped === true);
+  const clippedLk = rowsLk ? rowsLk.map((r) => r.plume_top_clipped === true) : null;
   const defs = [];
   if (cal) {
-    defs.push({ title: "Height of the cloud's top", unit: "m above crater", d: 0,
-      ys: rows.map((r) => r.plume_top_height_m_smooth), faint: clipped });
-    defs.push({ title: "How fast it drifted", unit: "m/s", d: 1, ys: rollingMedian(rows.map((r) => r.speed_m_s)) });
-  } else {
-    defs.push({ title: "How fast it moved on screen", unit: "px/s", d: 0,
-      ys: rollingMedian(rows.map((r) => r.median_mag_px_per_s)) });
-    if (s.detector !== "none") {
-      defs.push({ title: "How high the top reached in the picture", unit: "% of picture height", d: 0,
-        ys: rows.map((r) => (has(r.plume_top_y_smooth) ? (1 - r.plume_top_y_smooth / H) * 100 : NaN)), faint: clipped, max: 100 });
-    } else {
-      defs.push({ title: "How much of the box is moving", unit: "%", d: 0, ys: rows.map((r) => r.active_fraction_smooth * 100), max: 100 });
-    }
+    defs.push({
+      title: "Height of the cloud's top", unit: "m above crater", d: 0,
+      ys: rows.map((r) => r.plume_top_height_m_smooth),
+      ys2: rowsLk ? rowsLk.map((r) => r.plume_top_height_m_smooth) : null,
+      faint: clipped, faint2: clippedLk,
+    });
+    const absv = (v) => (has(v) ? Math.abs(v) : NaN);
+    defs.push({
+      title: "How fast it drifted sideways", unit: "m/s", d: 1,
+      ys: rollingMedian(rows.map((r) => absv(r.dx_m_s))),
+      ys2: rowsLk ? rollingMedian(rowsLk.map((r) => absv(r.dx_m_s))) : null,
+    });
   }
+  // without real units only the direction is charted: pixel speeds and heights
+  // depend on the camera's zoom and distance, so they are not shown
+  defs.push({
+    title: "Motion direction over time", unit: "°", d: 0, max: 360, isAngle: true,
+    ys: rows.map((r) => r.direction_deg_smooth),
+    ys2: rowsLk ? rowsLk.map((r) => r.direction_deg_smooth) : null,
+  });
   const box = $("charts");
   box.innerHTML = "";
   charts.list = defs.map((def) => {
@@ -609,8 +775,13 @@ async function drawCharts(csvUrl, s) {
     box.appendChild(el);
     const c = { el, def, present, labels: rows.map((r) => r.clock || clock(r.time_s)) };
     const keys = [];
+    if (def.ys2) {
+      keys.push('<span><i class="k-fb"></i>Farnebäck (dense)</span>');
+      keys.push('<span><i class="k-lk"></i>Lucas–Kanade (sparse)</span>');
+    }
     if (s.detector !== "none" && present.some((p) => !p)) keys.push('<span><i class="k-noash"></i>no ash in the box</span>');
     if (def.faint && def.faint.some(Boolean)) keys.push('<span><i class="k-faint"></i>top out of view (real top is higher)</span>');
+    if (def.isAngle) keys.push('<span>90° = Up · 180° = Left · 270° = Down</span>');
     el.querySelector(".chart-key").innerHTML = keys.join("");
     renderChart(c);
     bindChart(c);
@@ -622,11 +793,25 @@ function geom(c) {
   const svg = c.el.querySelector("svg");
   const W = svg.clientWidth || 500, H = 170, L = 44, R = 8, T = 8, B = 22;
   const n = c.def.ys.length;
-  const vals = c.def.ys.filter(has);
+  const vals = [...c.def.ys.filter(has), ...(c.def.ys2 ? c.def.ys2.filter(has) : [])];
   const ymax = c.def.max || niceMax(Math.max(...vals, 0) * 1.05);
   return { svg, W, H, L, R, T, B, n, ymax,
     x: (i) => L + (n > 1 ? (i / (n - 1)) * (W - L - R) : 0),
     y: (v) => T + (1 - Math.max(0, Math.min(v, ymax)) / ymax) * (H - T - B) };
+}
+
+function buildPath(g, ys, faint = [], isAngle = false) {
+  let d = "", df = "";
+  const n = ys.length;
+  for (let k = 0; k < n; k++) {
+    if (!has(ys[k])) continue;
+    const p = `${g.x(k).toFixed(1)},${g.y(ys[k]).toFixed(1)}`;
+    const prevOk = k > 0 && has(ys[k - 1]) && (!isAngle || Math.abs(ys[k] - ys[k - 1]) < 180);
+    const q = prevOk ? `${g.x(k - 1).toFixed(1)},${g.y(ys[k - 1]).toFixed(1)}` : null;
+    if (faint && faint[k]) df += prevOk ? `M${q}L${p}` : `M${p}`;
+    else d += prevOk && !(faint && faint[k - 1]) ? `L${p}` : prevOk ? `M${q}L${p}` : `M${p}`;
+  }
+  return [d, df];
 }
 
 function renderChart(c) {
@@ -644,43 +829,62 @@ function renderChart(c) {
   parts.push('<g class="grid">');
   for (let k = 0; k <= 4; k++) parts.push(`<line x1="${L}" x2="${W - R}" y1="${g.y((ymax * k) / 4)}" y2="${g.y((ymax * k) / 4)}"/>`);
   parts.push('</g><g class="axis">');
-  for (let k = 0; k <= 4; k += 2) {
-    const v = (ymax * k) / 4;
-    parts.push(`<text x="${L - 6}" y="${g.y(v) + 3.5}" text-anchor="end">${num(v, v < 10 && v % 1 ? 1 : 0)}</text>`);
+  if (c.def.isAngle) {
+    for (const [v, lbl] of [[0, "0°"], [90, "90° Up"], [180, "180° L"], [270, "270°"], [360, "360°"]]) {
+      parts.push(`<text x="${L - 6}" y="${g.y(v) + 3.5}" text-anchor="end">${lbl}</text>`);
+    }
+  } else {
+    for (let k = 0; k <= 4; k += 2) {
+      const v = (ymax * k) / 4;
+      parts.push(`<text x="${L - 6}" y="${g.y(v) + 3.5}" text-anchor="end">${num(v, v < 10 && v % 1 ? 1 : 0)}</text>`);
+    }
   }
   for (let k = 0; k < 5; k++) {
     const idx = Math.round((k / 4) * (n - 1));
     parts.push(`<text x="${g.x(idx)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === 4 ? "end" : "middle"}">${esc(c.labels[idx] || "")}</text>`);
   }
   parts.push("</g>");
-  const ys = c.def.ys, faint = c.def.faint || [];
-  let d = "", df = "";
-  for (let k = 0; k < n; k++) {
-    if (!has(ys[k])) continue;
-    const p = `${g.x(k).toFixed(1)},${g.y(ys[k]).toFixed(1)}`;
-    const prevOk = k > 0 && has(ys[k - 1]);
-    const q = prevOk ? `${g.x(k - 1).toFixed(1)},${g.y(ys[k - 1]).toFixed(1)}` : null;
-    if (faint[k]) df += prevOk ? `M${q}L${p}` : `M${p}`;
-    else d += prevOk && !faint[k - 1] ? `L${p}` : prevOk ? `M${q}L${p}` : `M${p}`;
+  const [d1, df1] = buildPath(g, c.def.ys, c.def.faint, c.def.isAngle);
+  parts.push(`<path class="line" d="${d1}"/>`, `<path class="line faint" d="${df1}"/>`);
+  if (c.def.ys2) {
+    const [d2, df2] = buildPath(g, c.def.ys2, c.def.faint2, c.def.isAngle);
+    parts.push(`<path class="line lk" d="${d2}"/>`, `<path class="line lk faint" d="${df2}"/>`);
   }
-  parts.push(`<path class="line" d="${d}"/>`, `<path class="line faint" d="${df}"/>`);
   parts.push(`<line class="playhead" y1="${T}" y2="${H - B}" x1="-10" x2="-10"/>`);
   parts.push(`<line class="cursor" y1="${T}" y2="${H - B}" x1="-10" x2="-10" visibility="hidden"/>`);
   parts.push(`<circle class="dot" r="4" cx="-10" cy="-10" visibility="hidden"/>`);
+  parts.push(`<circle class="dot2" r="4" cx="-10" cy="-10" visibility="hidden"/>`);
   svg.innerHTML = parts.join("");
   c.g = g;
   setRead(c, null);
+}
+
+function fmtVal(c, v) {
+  if (!has(v)) return "—";
+  if (c.def.isAngle) return `${DIRS[dirIndex(v)]} (${num(v, 0)}°)`;
+  return `${num(v, c.def.d)} ${esc(c.def.unit)}`;
 }
 
 function setRead(c, k) {
   const read = c.el.querySelector(".chart-read");
   if (k === null) {
     const vals = c.def.ys.filter(has);
-    read.innerHTML = vals.length ? `highest <b>${num(Math.max(...vals), c.def.d)}</b> ${esc(c.def.unit)}` : "no data";
+    if (!vals.length) { read.textContent = "no data"; return; }
+    if (c.def.isAngle) {
+      const mid = vals[Math.floor(vals.length / 2)];
+      read.innerHTML = `typical <b>${DIRS[dirIndex(mid)]} (${num(mid, 0)}°)</b>`;
+    } else {
+      read.innerHTML = `highest <b>${num(Math.max(...vals), c.def.d)}</b> ${esc(c.def.unit)}`;
+    }
     return;
   }
   const v = c.def.ys[k];
-  read.innerHTML = `${esc(c.labels[k])} · ` + (has(v) ? `<b>${num(v, c.def.d)}</b> ${esc(c.def.unit)}` : c.present[k] ? "no reading" : "no ash");
+  if (c.def.ys2) {
+    const v2 = c.def.ys2[k];
+    read.innerHTML = `${esc(c.labels[k])} · FB <b>${fmtVal(c, v)}</b> · LK <b>${fmtVal(c, v2)}</b>`;
+    return;
+  }
+  read.innerHTML = `${esc(c.labels[k])} · ` + (has(v) ? `<b>${fmtVal(c, v)}</b>` : c.present[k] ? "no reading" : "no ash");
 }
 
 function indexAt(c, clientX) {
@@ -695,11 +899,13 @@ function bindChart(c) {
   svg.addEventListener("mousemove", (e) => {
     const k = indexAt(c, e.clientX);
     for (const o of charts.list) {
-      const x = o.g.x(k), v = o.def.ys[k];
-      const cur = o.g.svg.querySelector(".cursor"), dot = o.g.svg.querySelector(".dot");
+      const x = o.g.x(k), v = o.def.ys[k], v2 = o.def.ys2 ? o.def.ys2[k] : NaN;
+      const cur = o.g.svg.querySelector(".cursor"), dot = o.g.svg.querySelector(".dot"), dot2 = o.g.svg.querySelector(".dot2");
       cur.setAttribute("x1", x); cur.setAttribute("x2", x); cur.setAttribute("visibility", "visible");
       if (has(v)) { dot.setAttribute("cx", x); dot.setAttribute("cy", o.g.y(v)); dot.setAttribute("visibility", "visible"); }
       else dot.setAttribute("visibility", "hidden");
+      if (has(v2)) { dot2.setAttribute("cx", x); dot2.setAttribute("cy", o.g.y(v2)); dot2.setAttribute("visibility", "visible"); }
+      else dot2.setAttribute("visibility", "hidden");
       setRead(o, k);
     }
   });
@@ -707,6 +913,7 @@ function bindChart(c) {
     for (const o of charts.list) {
       o.g.svg.querySelector(".cursor").setAttribute("visibility", "hidden");
       o.g.svg.querySelector(".dot").setAttribute("visibility", "hidden");
+      o.g.svg.querySelector(".dot2").setAttribute("visibility", "hidden");
       setRead(o, null);
     }
   });

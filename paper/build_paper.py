@@ -49,6 +49,8 @@ val = pd.read_csv(os.path.join(ROOT, "results_validation", "validation_summary.c
 A, B, C, D, E = (val.loc[k] for k in ["A_clean_full", "B_clean_no_texture_mask", "C_shaky_uncompensated",
                                        "D_shaky_ref_compensated", "E_onset_cloud_tracking"])
 MS = json.load(open(os.path.join(ROOT, "results_mayon_2026-10-30", "experiment_summary.json")))
+CP = MS["calibration_points"]
+UC, LK, AM = MS["uncalibrated"], MS["lucas_kanade"], MS["auto_markers"]
 CFG = json.load(open(os.path.join(ROOT, "configs", "mayon_2026-10-30.json")))
 
 
@@ -255,12 +257,15 @@ def build(pages=None):
       f"On synthetic videos with known motion, the system recovered the plume direction within "
       f"{A.dir_MAE_deg:.1f}° and detected the eruption onset within {E.onset_detected_s - E.onset_true_s:.2f} s "
       f"with a precision of {E.presence_precision:.2f}. Applied to PHIVOLCS camera footage of the October 30, "
-      f"2026 eruption of Mayon Volcano, it measured a west-southwest drift of about "
-      f"{abs(MS['median_dx_m_s']):.0f} m/s and a plume top that passed 3,000 m above the vent, consistent with "
-      f"the official PHIVOLCS report.", first=0)
+      f"2026 eruption of Mayon Volcano, it measured a sideways drift of about "
+      f"{abs(MS['median_dx_m_s']):.0f} m/s toward the west-southwest, matching the reported direction, and a plume top that passed 3,000 m "
+      f"above the vent and was still rising when it left the view. The system works in two modes: without "
+      f"calibration it reports direction and relative motion only, and with a user-entered camera distance and "
+      f"two marked landmarks it also reports heights and speeds in meters, which are approximate because they "
+      f"depend on that distance.", first=0)
     p = doc.add_paragraph(); fmt(p, first=0)
     font(p.add_run("Keywords: "), bold=True, italic=True)
-    font(p.add_run("optical flow, Farnebäck method, volcanic plume, object tracking, Mayon Volcano"), italic=True)
+    font(p.add_run("optical flow, Farnebäck method, Lucas-Kanade, volcanic plume, object tracking, Mayon Volcano"), italic=True)
 
     H1("INTRODUCTION")
     P("Mayon Volcano in Albay is the most active volcano in the Philippines. The Philippine Institute of "
@@ -277,12 +282,14 @@ def build(pages=None):
       "it aims:")
     NUM(["To detect ash and decide automatically whether a plume is present in each frame;",
          "To track the plume from the vent and measure the height of its top;",
-         "To estimate the plume's drift and rise with Farnebäck dense optical flow and convert them into "
-         "approximate real units; and",
+         "To estimate the plume's drift and rise with Farnebäck dense optical flow (compared with Lucas-Kanade "
+         "sparse flow), reporting direction alone or, when the camera distance is given, approximate real "
+         "units; and",
          "To evaluate the system on synthetic videos with known motion and on PHIVOLCS footage of the "
          "October 30, 2026 Mayon eruption."])
-    P("The study covers daytime footage from a fixed camera. Results are apparent motion unless the camera "
-      "geometry is known, and the system does not predict eruptions or replace official PHIVOLCS advisories.")
+    P("The study covers daytime footage from a fixed camera. Results are apparent motion (direction only) "
+      "unless the user supplies the camera distance, and even then heights and speeds are estimates from a "
+      "single camera. The system does not predict eruptions or replace official PHIVOLCS advisories.")
 
     H1("REVIEW OF RELATED LITERATURE")
     H2("Visual Monitoring of Volcanic Plumes")
@@ -338,12 +345,32 @@ def build(pages=None):
       "flow, lets it grow by at most three pixels per step so that it cannot absorb touching clouds, and always "
       "adds new ash leaving the vent. The highest row of the region is the plume top, flagged as a lower bound "
       "once it leaves the view. Camera shake, when present, is removed with phase correlation.", first=0)
-    H2("Calibration and Evaluation")
-    P(f"Using the 12-kilometer camera distance and the summit as a reference of known height, pixels were "
-      f"converted to about {MS['metres_per_pixel']:.1f} meters at the summit's distance. The synthetic videos "
-      "were scored by direction error, speed ratio, presence precision and recall, onset time, and plume-top "
-      "error; the Mayon results were compared with the PHIVOLCS report, and a cloud-only region was analyzed "
-      "to check that the plume measurements were not simply the background wind.")
+    H2("Calibration: Two Modes")
+    P("The system has two modes. Without calibration, it reports only the direction of motion, the share of "
+      "the box that is ash, and whether a plume is present; no heights or speeds are given, because pixels "
+      "alone cannot be converted to meters. With calibration, the user enters the distance D from the camera "
+      "to the volcano and marks two points on the volcano's outline: the summit and the foot of a slope, whose "
+      "elevations are known. A pinhole camera model then gives the scale. If the summit and foot are at "
+      "elevations z_s and z_f, the camera is at elevation z_c, and they appear at image rows y_s and y_f, "
+      "their angles above the horizon are")
+    EQ("a_s = atan((z_s − z_c) / D),   a_f = atan((z_f − z_c) / D)", 3)
+    P("and the camera's pixels per degree and the row of the horizon follow from the two rows:", first=0)
+    EQ("k = (y_f − y_s) / (a_s − a_f),   y_horizon = y_s + a_s · k", 4)
+    P(f"One pixel then spans D · tan(1° / k) meters at the volcano, about {MS['metres_per_pixel']:.1f} meters "
+      f"for the Mayon clip, where D = 12 km, the summit (2,462 m) was marked at image row {CP['summit'][1]} and "
+      f"the foot of the flank (149 m, taken as the camera's elevation) at row {CP['foot'][1]}. The two points are suggested automatically by tracing the volcano's "
+      "outline against the sky (colour edges, followed column by column), and the user can drag them when the "
+      "outline is hidden by cloud or trees. The distance is the largest source of error: heights and speeds "
+      "scale directly with it, so a 20 percent error in D gives a 20 percent error in meters.")
+    H2("Software and Evaluation")
+    P("The analysis runs from a local web page built with the Python standard library and a vanilla "
+      "JavaScript interface. The user picks a video, boxes the vent (or lets the system find it from moving "
+      "ash), chooses Farnebäck, Lucas-Kanade, or both side by side, and receives an annotated video, summary "
+      "values, charts over time, and CSV files. Lucas-Kanade follows sparse corner points and is faster, "
+      "while Farnebäck measures every ash pixel; the Compare option runs both on the same footage. The "
+      "synthetic videos were scored by direction error, speed ratio, presence precision and recall, onset "
+      "time, and plume-top error. The Mayon results were compared with the PHIVOLCS report, and a cloud-only "
+      "region was analyzed to check that the plume measurements were not simply the background wind.")
 
     H1("RESULTS AND DISCUSSION")
     H2("Synthetic Validation")
@@ -367,35 +394,57 @@ def build(pages=None):
     FIG(F_MAYON, "Annotated Output on the PHIVOLCS Lignon Hill Camera Footage", 6.0)
     TAB(["Measure", "PHIVOLCS report", "System result"],
         [["Onset", "11:53 a.m.", f"plume first detected {MS['first_plume_clock']}"],
-         ["Drift direction", "west-southwest", f"{MS['mean_direction_deg']:.0f}° (screen-left = west-southwest)"],
+         ["Drift direction", "west-southwest",
+          f"sideways drift to the left of the screen (west-southwest); overall heading {MS['mean_direction_deg']:.0f}° "
+          f"(up and left, 90° = up, 180° = left)"],
          ["Plume height", "about 3,000 m above the crater",
-          f"passed 3,000 m at {MS['top_passed_3000m_clock']}; left the view at {MS['plume_top_left_frame_clock']} "
-          f"(at least {MS['max_plume_top_m_above_vent']:,.0f} m)"],
-         ["Drift speed", "-", f"about {abs(MS['median_dx_m_s']):.1f} m/s"],
+          f"passed 3,000 m at {MS['top_passed_3000m_clock']}; still rising at {MS['plume_top_left_frame_clock']} "
+          f"when it left the view (about {MS['max_plume_top_m_above_vent']:,.0f} m, approximate)"],
+         ["Sideways drift speed", "-", f"about {abs(MS['median_dx_m_s']):.1f} m/s"],
+         ["Upward flow speed", "-", f"about {MS['median_up_m_s']:.1f} m/s"],
          ["Plume-top rise rate", "-", f"about {MS['median_top_rise_m_s']:.0f} m/s"]],
-        "Comparison with the PHIVOLCS Report", [1.4, 1.7, 2.9])
-    P(f"As shown in Figures 2 and 3 and Table 2, the system reported no plume until the column cleared the "
-      f"cloud bank, then followed it as it rose and bent to the left. The measured direction of "
-      f"{MS['mean_direction_deg']:.0f}° corresponds to the west-southwest from Lignon Hill, matching PHIVOLCS, "
-      f"and the plume top passed 3,000 meters above the vent, the same order as the reported height. A cloud-"
-      f"only region drifted the same way ({MS['cloud_only_direction_deg']:.0f}°), showing that one regional wind "
-      f"carried both; the plume, however, moved faster and rose. Optical flow reported only about "
-      f"{MS['median_up_m_s']:.1f} m/s of upward motion against a plume-top rise of about "
-      f"{MS['median_top_rise_m_s']:.0f} m/s, because a growing column mostly expands its boundary, which is "
-      f"why the two measurements are combined.")
+        "Comparison with the PHIVOLCS Report (Calibrated Mode, Farnebäck)", [1.4, 1.7, 2.9])
+    auto_h = MS['max_plume_top_m_above_vent'] * AM['metres_per_pixel'] / MS['metres_per_pixel']
+    P(f"The footage was analyzed with the settings of the web application: a camera distance of 12 km and the "
+      f"summit and foot marked as described in the methodology, which gave {MS['metres_per_pixel']:.1f} meters "
+      f"per pixel. As shown in Figures 2 and 3 and Table 2, the system reported no plume until the column cleared "
+      f"the cloud bank, then followed it as it rose and bent to the left. The plume drifted sideways toward the "
+      f"west-southwest at about {abs(MS['median_dx_m_s']):.1f} m/s, matching PHIVOLCS, while it rose, so its "
+      f"overall heading was {MS['mean_direction_deg']:.0f}°, between straight up and pure sideways drift. "
+      f"The upward flow speed of about {MS['median_up_m_s']:.0f} m/s agrees with the plume-top rise of about "
+      f"{MS['median_top_rise_m_s']:.0f} m/s, so the two measures support each other. The plume top passed 3,000 "
+      f"meters above the vent, and the highest value, about {MS['max_plume_top_m_above_vent']:,.0f} meters, "
+      f"is above the reported 3,000 meters. Two reasons are likely: the plume kept rising after the moment "
+      f"PHIVOLCS reported, and a single camera at an estimated distance carries an uncertainty of roughly 10 to "
+      f"15 percent or more. A cloud-only region drifted left as well ({MS['cloud_only_direction_deg']:.0f}°, "
+      f"almost purely sideways), showing that one regional wind carried both; the plume, however, also rose.")
+    P(f"Three further runs on the same footage show what the settings change. Without calibration, the "
+      f"system gave a heading of {UC['mean_direction_deg']:.0f}° and no heights or speeds, so the direction "
+      f"does not depend on the camera distance. Lucas-Kanade sparse flow gave {LK['mean_direction_deg']:.0f}° "
+      f"and a sideways drift of {abs(LK['median_dx_m_s']):.1f} m/s, close to the Farnebäck result, and ran "
+      f"about {LK['processing_steps_per_s'] / MS['processing_steps_per_s']:.1f} times faster. Finally, the "
+      f"automatic marker finder judged this scene low confidence (the outline is partly hidden by cloud and "
+      f"trees), and its guessed foot would have given {AM['metres_per_pixel']:.0f} meters per pixel and a "
+      f"height near {auto_h:,.0f} meters. The height is therefore only as good as the two marked points and "
+      f"the distance, and it is best read as the right order of magnitude rather than a precise measurement.")
     FIG(F_OVER, "Direction, Speed, and Plume-Top Height of the Mayon Plume", 6.0)
     P("The main limitations are that colour cannot always separate ash from shaded clouds, so the box widened "
       "onto clouds after the plume left the view; that ash appearing at the vent makes single-frame directions "
-      "noisy; and that the calibration rests on an approximate camera geometry.")
+      "noisy; that the calibration rests on an estimated camera distance and on two marked points, so heights "
+      "and speeds in meters are approximate (the distances used for the other volcanoes, such as Kanlaon and "
+      "Taal, are rough estimates until the camera positions are confirmed); and that only one eruption has an "
+      "official reference to compare against.")
 
     H1("CONCLUSION AND RECOMMENDATIONS")
     P("The study showed that dense optical flow, combined with ash detection, a plume-present check, and "
       "vent-seeded tracking, can turn ordinary eruption footage into reliable measurements of plume direction, "
       "drift, and rise. The system matched the known motion of synthetic plumes and agreed with the PHIVOLCS "
-      "report of the October 30, 2026 Mayon eruption on both drift direction and plume height.")
+      "report of the October 30, 2026 Mayon eruption on drift direction, and it placed the plume height in "
+      "the right range. Direction is reliable without any calibration; heights and speeds in meters are "
+      "approximate and depend on the camera distance supplied.")
     P("Future work should use learning-based plume segmentation to separate ash from clouds, compare the "
-      "Farnebäck method with deep optical flow such as RAFT, obtain exact camera parameters from PHIVOLCS for "
-      "better calibration, and evaluate more eruptions with several human annotators.")
+      "Farnebäck method with deep optical flow such as RAFT, obtain exact camera positions from PHIVOLCS so "
+      "the distance no longer has to be estimated, and evaluate more eruptions with several human annotators.")
 
     H1("REFERENCES", page_break=True)
     for r in [
