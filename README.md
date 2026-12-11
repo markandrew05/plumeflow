@@ -53,12 +53,10 @@ Sample clips (`app/clips/`, cut to the eruption, each with a ready config):
 
 | Clip | Source |
 |---|---|
-| Mayon, 30 Oct 2026 | PHIVOLCS Lignon Hill camera via news broadcast (frames 60–660 of `sample_data/mayon_2026-10-30/`) |
+| Mayon, 30 Oct 2026 | PHIVOLCS Lignon Hill camera via news broadcast |
 | Kanlaon, 8 Apr 2025 | PHIVOLCS-DOST, public domain, Wikimedia Commons: "An explosive eruption occurred at Kanlaon Volcano on April 8, 2025 (full view)" |
 | Kanlaon, 9 Dec 2024 | PHIVOLCS-DOST, public domain, Wikimedia Commons: "An explosive eruption occurred at Kanlaon Volcano on December 9, 2024" |
 | Taal, 1 Jul 2021 | PHIVOLCS-DOST, public domain, Wikimedia Commons: "Taal volcano 2021 eruption captured using IP camera" |
-
-The Commons originals are in `app/downloads/`; `app/clips/build_clips.py` re-cuts them.
 
 Python:
 
@@ -84,8 +82,7 @@ dx/dy, speed, direction, plume top, calibrated values), `summary.json`, `config_
 .venv/bin/python validate_synthetic.py
 ```
 
-42 tests (units + end-to-end on synthetic videos with known truth). `validate_synthetic.py` results
-(`results_validation/validation_summary.csv`):
+42 tests (units + end-to-end on synthetic videos with known truth). `validate_synthetic.py` results:
 
 | Run | Direction error (median) | Other |
 |---|---|---|
@@ -94,17 +91,6 @@ dx/dy, speed, direction, plume top, calibrated values), `summary.json`, `config_
 | C 2-px camera shake | 50.4° | — |
 | D shake compensated | 7.5° | speed ratio 0.92 |
 | E onset at 3 s + white cloud, tracking | 3.5° | presence precision 1.00 / recall 0.99, onset found at 3.16 s, plume-top error 4 px, cloud not absorbed |
-
-## Real-footage experiment: Mayon, 30 Oct 2026
-
-```bash
-.venv/bin/python experiments/mayon_2026_10_30.py
-```
-
-PHIVOLCS Lignon Hill camera (12 km SSE of the summit, so screen-left = west-southwest). PHIVOLCS reported
-a plume ~3,000 m above the crater drifting west-southwest. plumeflow: plume detected 11:54:38, direction
-170° (left = WSW), drift ≈ 9.4 m/s, top rise ≈ 16 m/s, top passed 3,000 m at 11:56:08 and left the frame at
-11:57:21. See `results_mayon_2026-10-30/experiment_overview.png`.
 
 ## Known limitations
 
@@ -122,6 +108,4 @@ a plume ~3,000 m above the crater drifting west-southwest. plumeflow: plume dete
 plumeflow/      config, video, flow, detection, tracking, calibration, visualize, evaluation, pipeline, cli, synthetic
 tests/          pytest suite
 configs/        saved run configurations
-experiments/    reproducible real-footage experiments
-paper/          mini paper (not yet updated for plumeflow 1.0)
 ```

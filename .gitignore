@@ -12,3 +12,18 @@ app/runs/
 app/uploads/
 app/samples/
 *.part.mp4
+
+# not part of the code submission
+paper/
+results_*/
+sample_data/
+example/
+experiments/
+app/downloads/
+build_notebook.py
+*.pptx
+*.docx
+How_Plumeflow_Works.pdf
+Volcanic_Plume_Movement_Analysis_Presentation.pdf
+Computer_Vision_Final_Project_Rubric.html
+app/clips/build_clips.py
