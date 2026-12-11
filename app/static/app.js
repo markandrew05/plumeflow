@@ -128,6 +128,9 @@ function applyOptions() {
   setStep(c ? c.frame_step : v.info.frames > 1200 ? 4 : v.info.frames > 600 ? 2 : 1);
   $("overlay-full").checked = false;
   $("looking-down").checked = !!(c && c.looking_down);
+  // the built-in clips already know their timing; an uploaded video may be sped up
+  $("speed-row").hidden = !!c;
+  $("speed").value = 1;
 }
 $("reset").onclick = applyOptions;
 
@@ -437,6 +440,16 @@ async function startAnalysis() {
     overlay: $("overlay-full").checked ? "full" : "simple",
     looking_down: $("looking-down").checked,
   };
+  if (!state.video.config) {
+    const speed = Number($("speed").value);
+    if (!(speed > 0)) {
+      showError("Video speed must be above 0 (1 = real time).");
+      $("advanced").open = true;
+      $("speed").focus();
+      return;
+    }
+    opts.seconds_per_frame = speed / fps;       // real seconds that pass per video frame
+  }
   if (state.cal.on) {
     const { dist, summitElev, camElev } = calNumbers();
     if (calScale() === null) {
@@ -839,7 +852,7 @@ function renderChart(c) {
       parts.push(`<text x="${L - 6}" y="${g.y(v) + 3.5}" text-anchor="end">${num(v, v < 10 && v % 1 ? 1 : 0)}</text>`);
     }
   }
-  for (let k = 0; k < 5; k++) {
+  for (let k = 0; k < 5; k += 2) {   // three labels: five collide in the narrow charts
     const idx = Math.round((k / 4) * (n - 1));
     parts.push(`<text x="${g.x(idx)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === 4 ? "end" : "middle"}">${esc(c.labels[idx] || "")}</text>`);
   }

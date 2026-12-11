@@ -54,6 +54,133 @@ UC, LK, AM = MS["uncalibrated"], MS["lucas_kanade"], MS["auto_markers"]
 CFG = json.load(open(os.path.join(ROOT, "configs", "mayon_2026-10-30.json")))
 
 
+
+# ============================================================ equations ==
+M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_GREEK = {"Delta": "Δ", "theta": "θ", "varphi": "φ", "phi": "φ", "lambda": "λ", "cdot": "⋅", "mid": "∣",
+          "circ": "°", "times": "×", "approx": "≈"}
+_FUNCS = {"arctan": "arctan", "arcsin": "arcsin", "sin": "sin", "cos": "cos", "tan": "tan", "median": "median"}
+_SPACE = {",": " ", ";": " ", ":": " ", "quad": "  ", "qquad": "    "}
+
+
+def latex_to_omml(src):
+    """Convert the small LaTeX subset used in this paper to a Word (OMML) <m:oMath> element.
+
+    Supports \\frac, \\sqrt, ^ and _, \\left( \\right), \\text{}, \\operatorname{}, Greek letters and spacing.
+    """
+    from lxml import etree
+    E = lambda tag, parent=None: (etree.SubElement(parent, f"{{{M_NS}}}{tag}") if parent is not None
+                                  else etree.Element(f"{{{M_NS}}}{tag}", nsmap={"m": M_NS}))
+    toks = re.findall(r"\\[A-Za-z]+|\\.|[{}^_]|\s+|[^\\{}^_\s]", src)
+    toks = [t for t in toks if not t.isspace()]
+    pos = [0]
+
+    def peek():
+        return toks[pos[0]] if pos[0] < len(toks) else None
+
+    def take():
+        t = toks[pos[0]]; pos[0] += 1; return t
+
+    def run(parent, text, plain=False, normal=False):
+        r = E("r", parent)
+        if plain or normal:
+            rpr = E("rPr", r)
+            if normal:                       # ordinary (non-math) text, spaces kept
+                E("nor", rpr)
+            E("sty", rpr).set(f"{{{M_NS}}}val", "p")
+        t = E("t", r); t.text = text
+        t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        return r
+
+    def group():                         # {...} or a single token, as a list of children
+        box = etree.Element("box")
+        if peek() == "{":
+            take()
+            while peek() != "}":
+                atom(box)
+            take()
+        else:
+            atom(box, scripts=False)
+        return box
+
+    def text_arg():
+        assert take() == "{"
+        out = ""
+        while peek() != "}":
+            out += take()
+        take()
+        return out
+
+    def fill(parent, box):
+        for c in list(box):
+            parent.append(c)
+
+    def atom(parent, scripts=True):
+        t = take()
+        cur = etree.Element("box")
+        if t == "{":
+            while peek() != "}":
+                atom(cur)
+            take()
+        elif t == "\\frac":
+            f = E("f", cur)
+            fill(E("e", E("num", f)), group()); fill(E("e", E("den", f)), group())
+            # (num/den above were attached as <m:num><m:e>; Word expects the content directly inside)
+            for tag in ("num", "den"):
+                node = f.find(f"{{{M_NS}}}{tag}"); inner = node.find(f"{{{M_NS}}}e")
+                node.remove(inner)
+                for c in list(inner):
+                    node.append(c)
+        elif t == "\\sqrt":
+            rad = E("rad", cur); pr = E("radPr", rad); E("degHide", pr).set(f"{{{M_NS}}}val", "1")
+            E("deg", rad); fill(E("e", rad), group())
+        elif t == "\\left":
+            open_ch = take()
+            d = E("d", cur); pr = E("dPr", d)
+            E("begChr", pr).set(f"{{{M_NS}}}val", open_ch)
+            body = E("e", d)
+            while peek() != "\\right":
+                atom(body)
+            take(); close_ch = take()
+            E("endChr", pr).set(f"{{{M_NS}}}val", close_ch)
+            # begChr/endChr must come first in dPr
+        elif t == "\\text" or t == "\\operatorname":
+            run(cur, text_arg(), normal=True)
+        elif t.startswith("\\") and t[1:] in _FUNCS:
+            run(cur, _FUNCS[t[1:]], plain=True)
+        elif t.startswith("\\") and t[1:] in _GREEK:
+            run(cur, _GREEK[t[1:]], plain=t[1:] in ("cdot", "mid", "circ", "times", "approx"))
+        elif t.startswith("\\") and t[1:] in _SPACE:
+            run(cur, _SPACE[t[1:]], plain=True)
+        elif t == "\\!":
+            pass
+        else:
+            run(cur, t)
+        # scripts
+        if scripts and peek() in ("^", "_"):
+            sub = sup = None
+            while peek() in ("^", "_"):
+                k = take(); g = group()
+                if k == "_": sub = g
+                else: sup = g
+            if sub is not None and sup is not None:
+                node = E("sSubSup")
+                fill(E("e", node), cur); fill(E("sub", node), sub); fill(E("sup", node), sup)
+            else:
+                node = E("sSub" if sub is not None else "sSup")
+                fill(E("e", node), cur); fill(E("sub" if sub is not None else "sup", node), sub if sub is not None else sup)
+            cur = etree.Element("box"); cur.append(node)
+        fill(parent, cur)
+
+    math = E("oMath")
+    holder = etree.Element("box")
+    while pos[0] < len(toks):
+        atom(holder)
+    fill(math, holder)
+    return math
+
+
 # ================================================================ figures ==
 def _box(ax, x, y, w, h, text, fc, fs=9):
     ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.01,rounding_size=0.02",
@@ -99,7 +226,37 @@ def fig_frames(video, idx, labels, path, crop_h=None):
     cv2.imwrite(path, np.vstack([np.hstack(ims[i:i + 2]) for i in range(0, len(ims), 2)]))
 
 
+def fig_geo(path):
+    """Plan view: what one camera sees, and what knowing its location adds."""
+    import math
+    fig, ax = plt.subplots(figsize=(6.2, 4.6))
+    br = lambda deg, d: (d * math.sin(math.radians(deg)), d * math.cos(math.radians(deg)))   # east, north
+    summit = (0.0, 0.0)
+    cam = br(157.5, 12)                                # camera 12 km SSE of the summit
+    ax.plot(*summit, "^", ms=13, c="#7a3b1d"); ax.text(0.35, 0.45, "Summit (vent)", fontsize=9, weight="bold")
+    ax.plot(*cam, "s", ms=10, c="#1f4e79"); ax.text(cam[0] + 0.4, cam[1] - 0.2, "Camera\n(known coordinates)", fontsize=9, va="top")
+    ax.annotate("", xy=summit, xytext=cam, arrowprops=dict(arrowstyle="->", lw=1.6, color="#1f4e79"))
+    mx, my = (cam[0] + summit[0]) / 2, (cam[1] + summit[1]) / 2
+    ax.text(mx + 0.5, my - 1.4, "line of sight\n(heading NNW, 337.5°)\ndistance 12 km", fontsize=8.5, color="#1f4e79")
+    left = br(247.5, 6.2)                              # screen-left = heading - 90 deg = WSW
+    ax.annotate("", xy=left, xytext=summit, arrowprops=dict(arrowstyle="->", lw=2.4, color="#c0392b"))
+    ax.text(left[0] + 1.2, left[1] - 0.55, "drift seen across the picture\n(screen-left = bearing 247.5°, WSW)",
+            fontsize=8.5, color="#c0392b", ha="center", va="top")
+    for d, lab in ((0, "toward the camera"),):
+        t = br(157.5, 4.2)
+        ax.annotate("", xy=t, xytext=summit, arrowprops=dict(arrowstyle="->", lw=1.4, color="#7f8c8d", ls="--"))
+        ax.text(1.1, -0.9, "motion toward / away from the camera\n(not visible to one camera)", fontsize=8, color="#7f8c8d", va="top")
+    ax.annotate("N", xy=(5.6, 4.6), xytext=(5.6, 2.9), ha="center", fontsize=10, weight="bold",
+                arrowprops=dict(arrowstyle="->", lw=1.4))
+    ax.set_xlim(-8.2, 8); ax.set_ylim(-13.8, 5.3); ax.set_aspect("equal")
+    ax.set_xlabel("km east of the summit"); ax.set_ylabel("km north of the summit")
+    ax.grid(alpha=.25)
+    fig.tight_layout(); fig.savefig(path, dpi=200); plt.close(fig)
+
+
 F_PIPE = os.path.join(FIGDIR, "f_pipeline.png")
+F_GEO = os.path.join(FIGDIR, "f_camera_geometry.png")
+fig_geo(F_GEO)
 F_MAYON = os.path.join(FIGDIR, "f_mayon_frames.png")
 F_OVER = os.path.join(ROOT, "results_mayon_2026-10-30", "experiment_overview.png")
 fig_pipeline(F_PIPE)
@@ -139,9 +296,10 @@ def build(pages=None):
     set_text(children[1], TITLE)
     set_text(children[8], "A Project Paper")
     set_text(children[18], "Requirements for the Course")
-    set_text(children[19], "[COURSE CODE]: COMPUTER VISION")
-    for i in (26, 27, 28):
-        set_text(children[i], "[Surname, First Name M.]")
+    set_text(children[19], "CS ELEC 3: COMPUTER VISION")
+    for i, nm in zip((26, 27, 28), ("BONGON, MARK ANDREW A.", "CALLOS, MARIA DOROTHY A.",
+                                    "PEILAGO, SALVE ADELLE P.")):
+        set_text(children[i], nm)
 
     # TOC anchor replaces the template's cached TOC
     toc_sdt = [c for c in children if c.tag == qn("w:sdt")][0]
@@ -209,9 +367,14 @@ def build(pages=None):
             p = doc.add_paragraph(); fmt(p, first=-0.25, left=0.75); runs(p, f"{i}.\t{t}")
             p.paragraph_format.tab_stops.add_tab_stop(Inches(0.75))
 
-    def EQ(text, n):
-        p = doc.add_paragraph(); fmt(p, align=WD_ALIGN_PARAGRAPH.CENTER, first=0)
-        font(p.add_run(text), italic=True); font(p.add_run(f"        ({n})"))
+    def EQ(latex, n):
+        p = doc.add_paragraph(); fmt(p, align=WD_ALIGN_PARAGRAPH.LEFT, first=0, ls=1.5)
+        p.paragraph_format.space_before = Pt(4); p.paragraph_format.space_after = Pt(4)
+        ts = p.paragraph_format.tab_stops
+        ts.add_tab_stop(Inches(3.25), WD_TAB_ALIGNMENT.CENTER); ts.add_tab_stop(Inches(6.5), WD_TAB_ALIGNMENT.RIGHT)
+        p.add_run("\t")
+        p._p.append(latex_to_omml(latex))
+        font(p.add_run(f"\t({n})"))
 
     counters = {"fig": 0, "tab": 0}
 
@@ -242,6 +405,9 @@ def build(pages=None):
                 pp = cells[i].paragraphs[0]
                 fmt(pp, align=WD_ALIGN_PARAGRAPH.LEFT if i == 0 else WD_ALIGN_PARAGRAPH.CENTER, first=0, ls=1.0)
                 runs(pp, str(v), size=10)
+        t.autofit = False
+        for i, w in enumerate(widths):
+            t.columns[i].width = Inches(w)
         for row in t.rows:
             for i, w in enumerate(widths):
                 row.cells[i].width = Inches(w)
@@ -262,7 +428,7 @@ def build(pages=None):
       f"above the vent and was still rising when it left the view. The system works in two modes: without "
       f"calibration it reports direction and relative motion only, and with a user-entered camera distance and "
       f"two marked landmarks it also reports heights and speeds in meters, which are approximate because they "
-      f"depend on that distance.", first=0)
+      f"depend mainly on where the two landmarks are marked.", first=0)
     p = doc.add_paragraph(); fmt(p, first=0)
     font(p.add_run("Keywords: "), bold=True, italic=True)
     font(p.add_run("optical flow, Farnebäck method, Lucas-Kanade, volcanic plume, object tracking, Mayon Volcano"), italic=True)
@@ -331,7 +497,7 @@ def build(pages=None):
     H2("Ash Detection and Plume-Present Check")
     P("The detector learns Lab colour histograms of ash samples (H_ash) and of plume-free frames (H_bg) and "
       "gives each pixel colour c the probability")
-    EQ("P(ash | c) = H_ash(c) / (H_ash(c) + H_bg(c))", 1)
+    EQ(r"P(\text{ash} \mid c) = \frac{H_{\text{ash}}(c)}{H_{\text{ash}}(c) + H_{\text{bg}}(c)}", 1)
     P(f"Pixels above {CFG['detection']['probability_threshold']} form the ash mask. In each frame, the share of "
       "the box that is both ash and moving decides whether a plume is present, using a hysteresis gate whose "
       "thresholds are raised above the false-alarm level measured on plume-free frames. When no plume is "
@@ -340,7 +506,7 @@ def build(pages=None):
     P("Farnebäck optical flow gives each pixel a horizontal displacement u and a vertical displacement v. "
       "Following Gliß et al. (2018), only ash pixels that move and have enough texture are summarized, using "
       "the median:")
-    EQ("Δx = median(u),   Δy_up = −median(v),   θ = atan2(Δy_up, Δx)", 2)
+    EQ(r"\Delta x = \operatorname{median}(u),\quad \Delta y_{\text{up}} = -\operatorname{median}(v),\quad \theta = \operatorname{atan2}(\Delta y_{\text{up}}, \Delta x)", 2)
     P("where θ = 90° means upward and 180° leftward. The tracker carries the plume region forward with the "
       "flow, lets it grow by at most three pixels per step so that it cannot absorb touching clouds, and always "
       "adds new ash leaving the vent. The highest row of the region is the plume top, flagged as a lower bound "
@@ -353,22 +519,35 @@ def build(pages=None):
       "elevations are known. A pinhole camera model then gives the scale. If the summit and foot are at "
       "elevations z_s and z_f, the camera is at elevation z_c, and they appear at image rows y_s and y_f, "
       "their angles above the horizon are")
-    EQ("a_s = atan((z_s − z_c) / D),   a_f = atan((z_f − z_c) / D)", 3)
+    EQ(r"a_s = \arctan\left(\frac{z_s - z_c}{D}\right),\quad a_f = \arctan\left(\frac{z_f - z_c}{D}\right)", 3)
     P("and the camera's pixels per degree and the row of the horizon follow from the two rows:", first=0)
-    EQ("k = (y_f − y_s) / (a_s − a_f),   y_horizon = y_s + a_s · k", 4)
-    P(f"One pixel then spans D · tan(1° / k) meters at the volcano, about {MS['metres_per_pixel']:.1f} meters "
-      f"for the Mayon clip, where D = 12 km, the summit (2,462 m) was marked at image row {CP['summit'][1]} and "
-      f"the foot of the flank (149 m, taken as the camera's elevation) at row {CP['foot'][1]}. The two points are suggested automatically by tracing the volcano's "
+    EQ(r"k = \frac{y_f - y_s}{a_s - a_f},\quad y_{\text{horizon}} = y_s + a_s \cdot k", 4)
+    P("The scale s, the number of meters one pixel spans at the volcano, is", first=0)
+    EQ(r"s = D \cdot \tan\left(\frac{1^\circ}{k}\right)", 5)
+    P(f"For the Mayon clip, where D = 12 km, the summit (2,462 m) was marked at image row {CP['summit'][1]} and "
+      f"the foot of the flank (149 m, taken as the camera's elevation) at row {CP['foot'][1]}, this gives s = "
+      f"{MS['metres_per_pixel']:.1f} meters per pixel. A speed v follows by dividing the median motion in "
+      "pixels per step by the time per step Δt (the real seconds per frame times the frame step) and "
+      "multiplying by the scale:", first=0)
+    EQ(r"v = \frac{\Delta x}{\Delta t} \cdot s", 6)
+    P("The two points are suggested automatically by tracing the volcano's "
       "outline against the sky (colour edges, followed column by column), and the user can drag them when the "
-      "outline is hidden by cloud or trees. The distance is the largest source of error: heights and speeds "
-      "scale directly with it, so a 20 percent error in D gives a 20 percent error in meters.")
+      "outline is hidden by cloud or trees. Because the summit and foot have known heights, they anchor the "
+      "scale: for a flank at about the same distance, one pixel spans roughly (z_s − z_f) / (y_f − y_s) meters "
+      "(2,313 m / 92 px = 25 m for Mayon). The distance D therefore matters little (changing it from 9 to 15 km "
+      "changes the scale by under 2 percent and heights by roughly 5 percent), while the marked rows matter a "
+      "great deal: a foot placed too high shrinks y_f − y_s and inflates every height and speed. D is the "
+      "horizontal distance from the camera to the summit, measured on a map (Equation 7).")
+    EQ(r"d = 2R \arcsin\sqrt{\sin^2\left(\frac{\Delta\varphi}{2}\right) + \cos\varphi_1 \cos\varphi_2 \sin^2\left(\frac{\Delta\lambda}{2}\right)}", 7)
+    P("where R is the Earth's radius (6,371 km), φ is latitude, and λ is longitude.", first=0)
     H2("Software and Evaluation")
     P("The analysis runs from a local web page built with the Python standard library and a vanilla "
       "JavaScript interface. The user picks a video, boxes the vent (or lets the system find it from moving "
       "ash), chooses Farnebäck, Lucas-Kanade, or both side by side, and receives an annotated video, summary "
       "values, charts over time, and CSV files. Lucas-Kanade follows sparse corner points and is faster, "
       "while Farnebäck measures every ash pixel; the Compare option runs both on the same footage. The "
-      "synthetic videos were scored by direction error, speed ratio, presence precision and recall, onset "
+      "web pages are shown in Appendix A, the settings and a worked calibration in Appendix B, and the steps to "
+      "run it in Appendix C. The synthetic videos were scored by direction error, speed ratio, presence precision and recall, onset "
       "time, and plume-top error. The Mayon results were compared with the PHIVOLCS report, and a cloud-only "
       "region was analyzed to check that the plume measurements were not simply the background wind.")
 
@@ -415,8 +594,8 @@ def build(pages=None):
       f"{MS['median_top_rise_m_s']:.0f} m/s, so the two measures support each other. The plume top passed 3,000 "
       f"meters above the vent, and the highest value, about {MS['max_plume_top_m_above_vent']:,.0f} meters, "
       f"is above the reported 3,000 meters. Two reasons are likely: the plume kept rising after the moment "
-      f"PHIVOLCS reported, and a single camera at an estimated distance carries an uncertainty of roughly 10 to "
-      f"15 percent or more. A cloud-only region drifted left as well ({MS['cloud_only_direction_deg']:.0f}°, "
+      f"PHIVOLCS reported, and a single camera carries an uncertainty of roughly 10 to "
+      f"15 percent or more, mostly from where the two landmarks are marked. A cloud-only region drifted left as well ({MS['cloud_only_direction_deg']:.0f}°, "
       f"almost purely sideways), showing that one regional wind carried both; the plume, however, also rose.")
     P(f"Three further runs on the same footage show what the settings change. Without calibration, the "
       f"system gave a heading of {UC['mean_direction_deg']:.0f}° and no heights or speeds, so the direction "
@@ -425,26 +604,41 @@ def build(pages=None):
       f"about {LK['processing_steps_per_s'] / MS['processing_steps_per_s']:.1f} times faster. Finally, the "
       f"automatic marker finder judged this scene low confidence (the outline is partly hidden by cloud and "
       f"trees), and its guessed foot would have given {AM['metres_per_pixel']:.0f} meters per pixel and a "
-      f"height near {auto_h:,.0f} meters. The height is therefore only as good as the two marked points and "
-      f"the distance, and it is best read as the right order of magnitude rather than a precise measurement.")
-    FIG(F_OVER, "Direction, Speed, and Plume-Top Height of the Mayon Plume", 6.0)
+      f"height near {auto_h:,.0f} meters. The height is therefore only as good as the two marked points, "
+      f"and it is best read as the right order of magnitude rather than a precise measurement.")
     P("The main limitations are that colour cannot always separate ash from shaded clouds, so the box widened "
       "onto clouds after the plume left the view; that ash appearing at the vent makes single-frame directions "
-      "noisy; that the calibration rests on an estimated camera distance and on two marked points, so heights "
+      "noisy; that the calibration rests on two marked points and an approximate camera distance, so heights "
       "and speeds in meters are approximate (the distances used for the other volcanoes, such as Kanlaon and "
       "Taal, are rough estimates until the camera positions are confirmed); and that only one eruption has an "
       "official reference to compare against.")
+    FIG(F_OVER, "Direction, Speed, and Plume-Top Height of the Mayon Plume", 5.3)
 
     H1("CONCLUSION AND RECOMMENDATIONS")
     P("The study showed that dense optical flow, combined with ash detection, a plume-present check, and "
-      "vent-seeded tracking, can turn ordinary eruption footage into reliable measurements of plume direction, "
+      "vent-seeded tracking, can turn ordinary eruption footage into measurements of plume direction, "
       "drift, and rise. The system matched the known motion of synthetic plumes and agreed with the PHIVOLCS "
       "report of the October 30, 2026 Mayon eruption on drift direction, and it placed the plume height in "
       "the right range. Direction is reliable without any calibration; heights and speeds in meters are "
-      "approximate and depend on the camera distance supplied.")
-    P("Future work should use learning-based plume segmentation to separate ash from clouds, compare the "
-      "Farnebäck method with deep optical flow such as RAFT, obtain exact camera positions from PHIVOLCS so "
-      "the distance no longer has to be estimated, and evaluate more eruptions with several human annotators.")
+      "approximate and depend mainly on where the two landmarks are marked.")
+    P("Five recommendations follow from the limitations found in this study.", first=0)
+    NUM(["**Use the camera's actual location to pinpoint where the ash is moving.** The system reports drift "
+         "as a direction on the screen (left, right, up), and it is turned into a compass direction here only "
+         "because the Lignon Hill camera is known to face north-northwest. If the camera's coordinates and "
+         "viewing heading are recorded for every camera, four things become possible (Figure 4): the "
+         "screen direction converts automatically to a compass bearing (a drift to the left of the picture "
+         "lies on the bearing 90° counter-clockwise from the heading, here west-southwest at 247.5°); the "
+         "distance to the summit comes from the two coordinates instead of being typed in; the measured "
+         "sideways displacement can be laid on a map from the vent, so the ash can be pinpointed over the "
+         "towns and barangays it is moving toward; and two cameras at different locations can be combined to "
+         "recover the motion toward or away from a camera, which a single camera cannot see.",
+         "Use learning-based plume segmentation to separate ash from clouds.",
+         "Compare the Farnebäck and Lucas-Kanade methods with deep optical flow such as RAFT.",
+         "Read the camera's on-screen clock automatically, so that sped-up footage and clock times need not "
+         "be entered by hand.",
+         "Evaluate more eruptions, with exact camera positions from PHIVOLCS and several human annotators."])
+    FIG(F_GEO, "Plan View of a Camera at a Known Location: the Drift Across the Picture Becomes a Compass "
+               "Direction on the Map", 4.0)
 
     H1("REFERENCES", page_break=True)
     for r in [
@@ -468,6 +662,80 @@ def build(pages=None):
         "Woods, A. W. (1988). The fluid dynamics and thermodynamics of eruption columns. *Bulletin of Volcanology, 50*(3), 169–193. https://doi.org/10.1007/BF01079681",
     ]:
         p = doc.add_paragraph(); fmt(p, first=-0.5, left=0.5); runs(p, r)
+
+    # ================================================================ appendices ==
+    def FIGA(path, label, title, width):
+        p = doc.add_paragraph(); fmt(p, align=WD_ALIGN_PARAGRAPH.CENTER, first=0, ls=1.0)
+        p.paragraph_format.keep_with_next = True
+        p.add_run().add_picture(path, width=Inches(width))
+        c = doc.add_paragraph(); fmt(c, align=WD_ALIGN_PARAGRAPH.CENTER, first=0)
+        runs(c, f"Figure {label}. {title}")
+
+    def CODE(line):
+        p = doc.add_paragraph(); fmt(p, align=WD_ALIGN_PARAGRAPH.LEFT, first=0, left=0.5, ls=1.15)
+        r = p.add_run(line); r.font.name = "Courier New"; r.font.size = Pt(10)
+
+    shot = lambda n: os.path.join(FIGDIR, n)
+    H1("APPENDIX A: WEB APPLICATION SCREENSHOTS", page_break=True)
+    P("The system is used through a local web page (plumeflow). The screenshots below show its main screens, "
+      "taken on the Mayon recording of October 30, 2026 unless stated otherwise.", first=0)
+    FIGA(shot("app_1_home.png"), "A1", "Home Screen: Pick One of the Four Recordings or Upload a Video", 5.6)
+    FIGA(shot("app_2_setup.png"), "A2", "Setup: Crater Box, Real Units (Distance, Summit, and Foot Markers), and Method", 5.6)
+    FIGA(shot("app_3_results.png"), "A3", "Results of the Farnebäck Analysis: Annotated Video, Summary, and Charts "
+         "Over Time", 5.0)
+    FIGA(shot("app_4_compare.png"), "A4", "Compare Mode: Farnebäck and Lucas-Kanade Run Side by Side on the Same "
+         "Footage (Without Real Units)", 5.4)
+    FIGA(shot("app_5_upload.png"), "A5", "An Uploaded Video: the Video Speed Field Appears Under Advanced "
+         "(Shown with a Recording Loaded as an Upload)", 5.4)
+
+    H1("APPENDIX B: SETTINGS AND WORKED CALIBRATION", page_break=True)
+    P("Table 3 lists the settings used for the Mayon run, and Table 4 follows the calibration and the sideways "
+      "speed through step by step.", first=0)
+    fl = CFG["flow"]; dt = CFG["detection"]; tk = CFG["tracking"]
+    TAB(["Setting", "Value"],
+        [["Frame size", f"width limited to {CFG['max_width']} px, Gaussian blur {CFG['blur_ksize']}×{CFG['blur_ksize']}"],
+         ["Frames compared", f"every {CFG['frame_step']}nd frame"],
+         ["Farnebäck flow", f"{fl['levels']} pyramid levels, window {fl['winsize']} px, polynomial size {fl['poly_n']}"],
+         ["Moving / textured pixel", f"motion above {CFG['motion_threshold']} px, texture above {CFG['texture_threshold']}"],
+         ["Smoothing window", f"{CFG['smooth_window']} steps"],
+         ["Ash detector", f"learned Lab colour model, {dt['histogram_bins']} bins per channel, probability above "
+                          f"{dt['probability_threshold']}"],
+         ["Plume-present gate", f"on above {dt['present_on_fraction']:.0%}, off below {dt['present_off_fraction']:.0%}, "
+                                f"{dt['min_frames_on']} frames"],
+         ["Tracking box", f"grows at most {tk['growth_px']} px per step, anchored at the vent"],
+         ["Time", f"{CFG['calibration']['seconds_per_frame']} s of real time per frame "
+                  f"(frame {CFG['calibration']['clock_ref_frame']} = {CFG['calibration']['clock_ref_time'][-8:]})"]],
+        "Settings Used for the Mayon Run", [1.8, 4.2])
+    import math as _m
+    aS = _m.degrees(_m.atan2(CP["summit_elev_m"] - CP["foot_elev_m"], CP["distance_m"]))
+    kpd = (CP["foot"][1] - CP["summit"][1]) / aS
+    TAB(["Step", "Quantity", "Value"],
+        [["1", "Camera-to-summit distance D", f"{CP['distance_m'] / 1000:.0f} km"],
+         ["2", "Summit: elevation, image row", f"{CP['summit_elev_m']:,} m, row {CP['summit'][1]}"],
+         ["3", "Foot (camera elevation): elevation, image row", f"{CP['foot_elev_m']} m, row {CP['foot'][1]}"],
+         ["4", "Summit angle a_s = atan((z_s − z_c) / D)", f"{aS:.1f}°"],
+         ["5", "Pixels per degree k = (y_f − y_s) / a_s", f"{kpd:.1f} px/°"],
+         ["6", "Meters per pixel = D · tan(1° / k)", f"{MS['metres_per_pixel']:.1f} m/px"],
+         ["7", "Sideways motion (median Δx)", f"{abs(UC['median_dx_px_per_step']):.3f} px per step"],
+         ["8", "Time per step = 0.676 s × 2", f"{MS['seconds_per_step']} s"],
+         ["9", "Sideways speed = Δx / time × m/px", f"{abs(MS['median_dx_m_s']):.1f} m/s"]],
+        "Worked Calibration and Speed Example (Mayon)", [0.6, 3.6, 1.8])
+
+    H1("APPENDIX C: RUNNING THE SYSTEM", page_break=True)
+    P("The source code is in the project repository (https://github.com/markandrew05/plumeflow). The steps below "
+      "install it, start the web application, and repeat the experiments in this paper.", first=0)
+    P("1. Install (Python 3 is required):", first=0)
+    CODE('python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"')
+    P("2. Start the web application, then open http://localhost:8765 in a browser:", first=0)
+    CODE(".venv/bin/python app/server.py")
+    P("3. Repeat the synthetic validation, the Mayon experiment, and the automated tests:", first=0)
+    CODE(".venv/bin/python validate_synthetic.py")
+    CODE(".venv/bin/python experiments/mayon_2026_10_30.py")
+    CODE(".venv/bin/python -m pytest")
+    P("4. To analyze a new video, click **Upload video**, box the crater (or use Auto-detect), set the video "
+      "speed under Advanced if the footage is sped up, and choose a method. To get heights and speeds in "
+      "meters, turn on Real units, enter the camera-to-summit distance, and drag the Summit and Foot markers "
+      "onto the volcano's outline.", first=0)
 
     # ================================================== table of contents ==
     # A Word TOC field whose cached result is the finished list (dot leaders + page numbers).

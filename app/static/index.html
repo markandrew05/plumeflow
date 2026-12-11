@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>plumeflow</title>
-<link rel="stylesheet" href="app.css?v=17">
+<link rel="stylesheet" href="app.css?v=18">
 <link rel="icon" href="data:,">
 </head>
 <body>
@@ -217,6 +217,10 @@
                   <option value="8">Every 8th (fastest)</option>
                 </select>
               </label>
+              <label id="speed-row" hidden>Video speed
+                <span class="unit-input"><input id="speed" type="number" min="0.1" step="0.1" value="1"><i>×</i></span>
+                <span class="phelp">1 = real time. Use 10 if the video is a 10× timelapse.</span>
+              </label>
               <label>Camera elevation (for real units)
                 <span class="unit-input"><input id="cal-cam-elev" type="number" min="0" step="1" placeholder="0"><i>m</i></span>
               </label>
@@ -239,6 +243,6 @@
   </main>
 </div>
 
-<script src="app.js?v=19"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>
